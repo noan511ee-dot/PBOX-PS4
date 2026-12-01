@@ -565,7 +565,7 @@ private:
     void drawConsoles(Canvas& c, uint64_t nowMs);
     void drawLibrary(Canvas& c, uint64_t nowMs);
     void drawSearch(Canvas& c, uint64_t nowMs);
-    void drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, bool gamePassBadge);
+    void drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, bool gamePassBadge, int size);
     void drawHomeTile(Canvas& c, const GameTile& t, int x, int y, int w, int h, bool focused, bool square,
                       bool gamePassBadge);
     // A grid of cards with names below; `focus` < 0: none highlighted.

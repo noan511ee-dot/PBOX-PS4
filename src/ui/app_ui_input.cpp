@@ -267,7 +267,8 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     if (dashboardPage_ >= 0 && dashboardPage_ < 4 && !searching_) {
         auto updateScroll = [&]() {
             const int totalRows = (static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols;
-            const int maxScroll = std::max(0, totalRows * 304 - (kH - 298 - 88));
+            const int gridY = dashboardPage_ <= 1 ? 390 : 218;
+            const int maxScroll = std::max(0, totalRows * 304 - (kH - gridY - 88));
             dashboardScroll_.target = std::clamp(std::max(0, dashboardFocus_ / kLibraryCols - 1) * 304, 0, maxScroll);
         };
         if (in.back) {
@@ -592,7 +593,7 @@ UiEvent AppUi::onMouseMove(float x, float y) {
                 }
             }
         }
-        if (!overControl && dashboardPage_ < 4 && y >= kDashboardRowsVisibleTop && y < kDashboardBottom) {
+        if (!overControl && dashboardPage_ < 4 && y >= dashboardRowsVisibleTop(dashboardPage_ <= 1) && y < kDashboardBottom) {
             const int scroll = static_cast<int>(std::lround(dashboardScroll_.value));
             const int firstRow = std::max(0, (scroll - 304) / 304);
             const int lastRow = std::min((static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols,
@@ -601,13 +602,14 @@ UiEvent AppUi::onMouseMove(float x, float y) {
                 for (int col = 0; col < kLibraryCols; ++col) {
                     const int idx = row * kLibraryCols + col;
                     if (idx >= static_cast<int>(dashboardTiles_.size())) break;
-                    const Rect r = dashboardTileRect(idx, scroll);
+                    const Rect r = dashboardTileRect(idx, scroll, dashboardPage_ <= 1);
                     if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
                         if (dashboardFocus_ != idx) {
                             dashboardFocus_ = idx;
                             const int totalRows = (static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols;
+                            const int gridY = dashboardPage_ <= 1 ? 390 : 218;
                             dashboardScroll_.target = std::clamp(std::max(0, idx / kLibraryCols - 1) * 304,
-                                                                 0, std::max(0, totalRows * 304 - (kH - 298 - 88)));
+                                                                 0, std::max(0, totalRows * 304 - (kH - gridY - 88)));
                             dirty_ = true;
                         }
                         navFocus_ = -1;
@@ -1013,7 +1015,7 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                     return ev;
                 }
             }
-            if (y >= 238 && y < 286 && x >= kW - 360 && x < kW - 24) {
+            if (y >= 288 && y < 344 && x >= kW - 360 && x < kW - 24) {
                 librarySort_ = static_cast<LibrarySort>((static_cast<int>(librarySort_) + 1) %
                                                         static_cast<int>(LibrarySort::Count));
                 rebuildDashboardTiles(true);
@@ -1022,7 +1024,7 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                 return ev;
             }
         }
-        if (dashboardPage_ < 4 && y >= kDashboardRowsVisibleTop && y < kDashboardBottom && x >= kHomeContentX) {
+        if (dashboardPage_ < 4 && y >= dashboardRowsVisibleTop(dashboardPage_ <= 1) && y < kDashboardBottom && x >= kHomeContentX) {
             const int scroll = static_cast<int>(std::lround(dashboardScroll_.value));
             const int firstRow = std::max(0, (scroll - 304) / 304);
             const int lastRow = std::min((static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols,
@@ -1031,7 +1033,7 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                 for (int col = 0; col < kLibraryCols; ++col) {
                     const int index = row * kLibraryCols + col;
                     if (index >= static_cast<int>(dashboardTiles_.size())) break;
-                    const Rect tile = dashboardTileRect(index, scroll);
+                    const Rect tile = dashboardTileRect(index, scroll, dashboardPage_ <= 1);
                     if (!contains(tile)) continue;
                     dashboardFocus_ = index;
                     openDetails(dashboardTiles_[static_cast<size_t>(index)]);
@@ -1467,7 +1469,8 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
     if (screen_ == Screen::Home && !searching_ && dashboardPage_ >= 0 && dashboardPage_ < 4 &&
         !updatePrompt_ && !quitPrompt_ && !reportOpen_ && dy != 0.0f) {
         const int totalRows = (static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols;
-        const int maxScroll = std::max(0, totalRows * 304 - (kH - 298 - 88));
+        const int gridY = dashboardPage_ <= 1 ? 390 : 218;
+        const int maxScroll = std::max(0, totalRows * 304 - (kH - gridY - 88));
         dashboardScroll_.target = std::clamp(dashboardScroll_.target - dy * 140.0f, 0.0f,
                                              static_cast<float>(maxScroll));
         animating_ = true;

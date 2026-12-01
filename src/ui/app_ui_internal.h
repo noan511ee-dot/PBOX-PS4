@@ -45,10 +45,12 @@ constexpr int kCardGap = 24;
 constexpr int kCardPitch = kCard + kCardGap;
 constexpr int kRowPitch = 320;
 constexpr int kRowTop = 92;  // y of the focused row; its first carousel starts at +48
-constexpr int kHomeSidebarW = 260;
+constexpr int kHomeSidebarW = 350;
+constexpr int kOtherSidebarW = 260;
 constexpr int kHomeSidebarX = 0;
-constexpr int kHomeContentX = 284;
+constexpr int kHomeContentX = 378;
 constexpr int kLibraryCols = 5;
+constexpr int kDashboardCard = 288, kDashboardCardGap = 18;
 constexpr int kHomeAvatarSize = 64, kHomeAvatarY = 4;
 constexpr int kHomeTopActionSize = 48, kHomeTopActionGap = 4;
 inline Rect homeTopActionRect(int index) {
@@ -89,23 +91,25 @@ inline NavSlot homeNavSlot(int i, bool collapsed = false) {
     if (i < 0 || i >= kNavCount || (collapsed && i >= 2)) return {0, 0, 0, 0};
     if (i < 2) return {x, y + i * (h + gap), w, h};
     if (collapsed) return {0, 0, 0, 0};
-    return i == 2 ? NavSlot{14, 732, kHomeSidebarW - 28, 94}
-                  : NavSlot{14, 842, kHomeSidebarW - 28, 160};
+    return i == 2 ? NavSlot{14, 326, kHomeSidebarW - 28, 130}
+                  : NavSlot{14, 570, kHomeSidebarW - 28, 250};
 }
 inline Rect homeCollapseRect(bool collapsed = false) { return {14, 1014, collapsed ? 56 : kHomeSidebarW - 28, 42}; }
 inline Rect dashboardSearchRect() { return {kHomeContentX + 78, 24, 400, 56}; }
 inline Rect dashboardSupportRect() { return {kHomeContentX + 650, 24, 220, 56}; }
 inline Rect dashboardControllerRect() { return {kHomeContentX + 902, 24, 210, 56}; }
 inline Rect dashboardAccountRect() { return {kW - 326, 16, 300, 68}; }
-inline Rect dashboardTabRect(int index) { return {kHomeContentX + 22 + index * 205, 118, 188, 58}; }
-inline Rect dashboardFilterRect(int index) { return {kHomeContentX + 22 + index * 158, 196, 144, 44}; }
-inline Rect dashboardTileRect(int index, int scroll) {
-    constexpr int gridW = kLibraryCols * kCard + (kLibraryCols - 1) * 22;
-    constexpr int x0 = kHomeContentX + (kW - kHomeContentX - gridW) / 2, y0 = 298, pitchY = 304;
+inline Rect dashboardTabRect(int index) { return {kHomeContentX + 22 + index * 205, 146, 188, 58}; }
+inline Rect dashboardFilterRect(int index) { return {kHomeContentX + 22 + index * 158, 228, 144, 44}; }
+inline Rect dashboardTileRect(int index, int scroll, bool libraryPage = true) {
+    constexpr int gridW = kLibraryCols * kDashboardCard + (kLibraryCols - 1) * kDashboardCardGap;
+    const int x0 = kHomeContentX + (kW - kHomeContentX - gridW) / 2;
+    const int y0 = libraryPage ? 390 : 218, pitchY = 304;
     const int col = index % kLibraryCols, row = index / kLibraryCols;
-    return {x0 + col * (kCard + 22), y0 + row * pitchY - scroll, kCard, kCard};
+    return {x0 + col * (kDashboardCard + kDashboardCardGap), y0 + row * pitchY - scroll,
+            kDashboardCard, kDashboardCard};
 }
-constexpr int kDashboardRowsVisibleTop = 284;
+inline int dashboardRowsVisibleTop(bool libraryPage) { return libraryPage ? 378 : 206; }
 constexpr int kDashboardBottom = kH - 88;
 constexpr int kAccountMenuMaxRows = 6;
 constexpr int kAccountMenuRowPitch = 76;

@@ -561,48 +561,52 @@ void AppUi::drawTabs(Canvas& c) {
             const Rect friendRect{friendSlot.x, friendSlot.y, friendSlot.w, friendSlot.h};
             if (dashboardPage_ == 2) c.fillRect(friendRect, rgba(37, 214, 157, 24), 14);
             if (navFocus_ == 2) c.strokeRect(friendRect, rgba(147, 251, 215, 210), 2, 14);
-            fonts_.bold.draw(c, "FRIENDS", 22, 744, 12, dashboardPage_ == 2 ? kWhite : kDim);
+            fonts_.bold.draw(c, "FRIENDS", 22, 332, 14, dashboardPage_ == 2 ? kWhite : kDim);
+            int shown = 0, totalFriends = 0;
             if (friends != rows_.end()) {
-                int shown = 0;
                 std::set<std::string> names;
                 for (const auto& game : friends->tiles) {
                     for (const auto& person : game.friends) {
                         if (person.gamertag.empty() || !names.insert(person.gamertag).second) continue;
-                        if (shown >= 5) break;
-                        const int size = 36, ax = 22 + shown * 42, ay = 768;
+                        ++totalFriends;
+                        if (shown >= 5) continue;
+                        const int size = 46, ax = 22 + shown * 54, ay = 370;
                         if (auto avatar = images_.get(person.gamerpicUrl, size, size)) c.drawImage(*avatar, ax, ay, 255, 18);
                         else c.fillCircle(ax + size / 2.0f, ay + size / 2.0f, size / 2.0f, kPanel);
                         c.strokeCircle(ax + size / 2.0f, ay + size / 2.0f, size / 2.0f + 1.5f, 1.5f, rgba(255, 255, 255, 80));
                         c.fillCircle(ax + size - 1.0f, ay + size - 1.0f, 5.0f, kGreen);
                         ++shown;
                     }
-                    if (shown >= 5) break;
                 }
-                if (shown == 0) fonts_.regular.draw(c, "No friends online", 22, 778, 13, kDim);
+                if (shown == 0) fonts_.regular.draw(c, "No friends playing", 22, 378, 13, kDim);
             } else {
-                fonts_.regular.draw(c, "No friends online", 22, 778, 13, kDim);
+                fonts_.regular.draw(c, "No friends playing", 22, 378, 13, kDim);
+            }
+            if (totalFriends > 0) {
+                const std::string summary = std::to_string(totalFriends) + (totalFriends == 1 ? " friend playing" : " friends playing");
+                fonts_.semibold.draw(c, summary, 22, 426, 14, kGray);
             }
 
             const NavSlot recentSlot = homeNavSlot(3);
             const Rect recentRect{recentSlot.x, recentSlot.y, recentSlot.w, recentSlot.h};
             if (dashboardPage_ == 3) c.fillRect(recentRect, rgba(37, 214, 157, 24), 14);
             if (navFocus_ == 3) c.strokeRect(recentRect, rgba(147, 251, 215, 210), 2, 14);
-            fonts_.bold.draw(c, "RECENTS", 22, 850, 12, dashboardPage_ == 3 ? kWhite : kDim);
+            fonts_.bold.draw(c, "RECENTS", 22, 580, 14, dashboardPage_ == 3 ? kWhite : kDim);
             const std::string recentTitle = tr(Str::JumpBackIn);
             auto recent = std::find_if(rows_.begin(), rows_.end(), [&](const GameRow& row) { return row.title == recentTitle; });
             if (recent != rows_.end() && !recent->tiles.empty()) {
-                const int count = std::min<int>(2, static_cast<int>(recent->tiles.size()));
+                const int count = std::min<int>(3, static_cast<int>(recent->tiles.size()));
                 for (int i = 0; i < count; ++i) {
                     const GameTile& tile = recent->tiles[static_cast<size_t>(i)];
-                    Rect cover{22, 868 + i * 58, 38, 38};
+                    Rect cover{18, 608 + i * 68, 52, 52};
                     if (auto art = images_.get(tile.tileUrl, cover.w, cover.h)) c.drawImage(*art, cover.x, cover.y, 255, 5);
                     else c.fillRect(cover, kPlaceholder, 5);
-                    fonts_.semibold.draw(c, fonts_.semibold.fit(tile.name, 12, 170), 70, cover.y + 3, 12, kGray);
-                    fonts_.regular.draw(c, fonts_.regular.fit(tile.publisher.empty() ? "Recently played" : tile.publisher, 10, 170),
-                                        70, cover.y + 21, 10, kDim);
+                    fonts_.semibold.draw(c, fonts_.semibold.fit(tile.name, 14, kHomeSidebarW - 108), 82, cover.y + 7, 14, kGray);
+                    fonts_.regular.draw(c, fonts_.regular.fit(tile.publisher.empty() ? "Recently played" : tile.publisher, 12, kHomeSidebarW - 108),
+                                        82, cover.y + 30, 12, kDim);
                 }
             } else {
-                fonts_.regular.draw(c, "Your recent games", 22, 880, 13, kDim);
+                fonts_.regular.draw(c, "Your recent games", 22, 610, 13, kDim);
             }
         }
         Rect collapse = homeCollapseRect(sidebarCollapsed_);
@@ -616,13 +620,13 @@ void AppUi::drawTabs(Canvas& c) {
         return;
     }
     // A narrow full-height navy rail, as in the reference dashboard.
-    c.gradientV({kHomeSidebarX, 0, kHomeSidebarW, kH}, rgba(20, 56, 87, 246), rgba(5, 20, 39, 250));
-    c.fillRect({kHomeSidebarX + kHomeSidebarW - 1, 0, 1, kH}, rgba(137, 185, 220, 60));
-    drawLogo(c, kHomeSidebarX + kHomeSidebarW / 2.0f, 38.0f, 20.0f);
-    c.fillRect({kHomeSidebarX + 24, 82, kHomeSidebarW - 48, 1}, rgba(255, 255, 255, 42));
+    c.gradientV({kHomeSidebarX, 0, kOtherSidebarW, kH}, rgba(20, 56, 87, 246), rgba(5, 20, 39, 250));
+    c.fillRect({kHomeSidebarX + kOtherSidebarW - 1, 0, 1, kH}, rgba(137, 185, 220, 60));
+    drawLogo(c, kHomeSidebarX + kOtherSidebarW / 2.0f, 38.0f, 20.0f);
+    c.fillRect({kHomeSidebarX + 24, 82, kOtherSidebarW - 48, 1}, rgba(255, 255, 255, 42));
     const int active = accountManagerOpen_ ? 4 : searching_ ? 3 : static_cast<int>(tab_);
     for (int i = 0; i < kNavCycleCount; ++i) {
-        const NavSlot n{20, 126 + i * 60, kHomeSidebarW - 40, 52};
+        const NavSlot n{20, 126 + i * 60, kOtherSidebarW - 40, 52};
         const bool on = i == active;
         if (on) {
             c.fillRect({n.x - 12, n.y - 8, n.w + 24, n.h + 16}, rgba(30, 215, 96, 14), 20);
@@ -690,17 +694,17 @@ void AppUi::drawHomeTile(Canvas& c, const GameTile& t, int x, int y, int w, int 
     }
 }
 
-void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, bool gamePassBadge) {
-    if (auto img = images_.get(t.tileUrl, kCard, kCard)) {
+void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, bool gamePassBadge, int size) {
+    if (auto img = images_.get(t.tileUrl, size, size)) {
         c.drawImage(*img, x, y, 255, 10);
     } else {
-        c.fillRect({x, y, kCard, kCard}, kPlaceholder, 10);
-        auto lines = fonts_.semibold.wrap(t.name, 22, kCard - 32, 3);
+        c.fillRect({x, y, size, size}, kPlaceholder, 10);
+        auto lines = fonts_.semibold.wrap(t.name, 22, size - 32, 3);
         for (size_t k = 0; k < lines.size(); ++k)
             fonts_.semibold.draw(c, lines[k], x + 16, y + 16 + static_cast<int>(k) * 30, 22, kGray);
     }
     if (screen_ == Screen::Home && !searching_ && dashboardPage_ >= 0 && dashboardPage_ < 4) {
-        c.gradientV({x + 2, y + kCard - 78, kCard - 4, 76}, rgba(0, 0, 0, 0), rgba(0, 0, 0, 220));
+        c.gradientV({x + 2, y + size - 78, size - 4, 76}, rgba(0, 0, 0, 0), rgba(0, 0, 0, 220));
     }
     // Top-left: time played on this title, when recorded.
     uint64_t cardPlayedSec = 0;
@@ -714,7 +718,7 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
     }
     if (cardPlayedSec > 0) {
         std::string ptLabel = formatPlaytime(cardPlayedSec);
-        int pw = std::min(kCard - 56, fonts_.bold.measure(ptLabel, 11) + 14);
+        int pw = std::min(size - 56, fonts_.bold.measure(ptLabel, 11) + 14);
         Rect ptBadge{x + 10, y + 10, pw, 22};
         c.fillRect(ptBadge, rgba(0, 0, 0, 215), 4);
         fonts_.bold.draw(c, ptLabel, ptBadge.x + (ptBadge.w - fonts_.bold.measure(ptLabel, 11)) / 2,
@@ -742,19 +746,19 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
     // Top-right: Wishlist blue star when marked (or lock if unplayable and not wishlisted)
     bool isWishlisted = !t.productId.empty() && wishlist_.count(t.productId) > 0;
     if (isWishlisted) {
-        c.fillCircle(x + kCard - 24, y + 24, 14, rgba(10, 20, 35, 230));
-        c.strokeCircle(x + kCard - 24, y + 24, 14, 1.5f, rgba(40, 140, 255, 180));
-        drawStar(c, x + kCard - 24, y + 24, 7.5f, rgba(50, 160, 255));
+        c.fillCircle(x + size - 24, y + 24, 14, rgba(10, 20, 35, 230));
+        c.strokeCircle(x + size - 24, y + 24, 14, 1.5f, rgba(40, 140, 255, 180));
+        drawStar(c, x + size - 24, y + 24, 7.5f, rgba(50, 160, 255));
     }
 
     // Bottom-right: console badge and input badge.
     // Calculate rightBadgeLeft so bottom-left badges never overlap them.
-    int rightEdge = x + kCard - 10;
+    int rightEdge = x + size - 10;
     int rightBadgeLeft = rightEdge;
     if (const char* p = platformLabel(t.platform)) {
         int pTextW = fonts_.bold.measure(p, 11);
         int pBadgeW = std::clamp(pTextW + 12, 54, 66);
-        Rect badge{rightBadgeLeft - pBadgeW, y + kCard - 34, pBadgeW, 24};
+        Rect badge{rightBadgeLeft - pBadgeW, y + size - 34, pBadgeW, 24};
         c.fillRect(badge, rgba(0, 0, 0, 220), 4);
         fonts_.bold.draw(c, p, badge.x + (badge.w - pTextW) / 2,
                          fonts_.bold.centeredY(badge.y, badge.h, 11), 11, kWhite);
@@ -762,7 +766,7 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
     }
     if (t.mouseKeyboard || fonts_.hasIcons) {
         constexpr int kInputW = 28;
-        Rect k{rightBadgeLeft - kInputW, y + kCard - 34, kInputW, 24};
+        Rect k{rightBadgeLeft - kInputW, y + size - 34, kInputW, 24};
         c.fillRect(k, rgba(0, 0, 0, 220), 4);
         const char* glyph = t.mouseKeyboard ? kIconKeyboardMouse : kIconGamepad;
         if (fonts_.hasIcons) {
@@ -787,7 +791,7 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
     bool isF2P = isFreeGame(t);
     bool effectivePlayable = isEffectivePlayableLocked(t);
     if (!effectivePlayable && !t.playable && (isF2P || t.purchasable)) {
-        c.fillRect({x, y, kCard, kCard}, rgba(0, 0, 0, 70), 10);
+        c.fillRect({x, y, size, size}, rgba(0, 0, 0, 70), 10);
         auto price = prices_.find(t.productId);
         bool free = isFreeGame(t);
         std::string label = free                     ? tr(Str::Free)
@@ -798,23 +802,23 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
         if (w < 20 + tw + 8) {
             label = fonts_.bold.fit(label, 11, w - 22);
         }
-        Rect badge{x + 10, y + kCard - 34, w, 24};
+        Rect badge{x + 10, y + size - 34, w, 24};
         c.fillRect(badge, rgba(16, 124, 16, 235), 4);
         drawBag(c, badge.x + 10, badge.y + badge.h / 2, kWhite, 0.52f);
         fonts_.bold.draw(c, label, badge.x + 18, fonts_.bold.centeredY(badge.y, badge.h, 11), 11, kWhite);
     } else if (!effectivePlayable) {
-        c.fillRect({x, y, kCard, kCard}, rgba(0, 0, 0, 150), 10);
-        drawLock(c, isWishlisted ? x + kCard - 54 : x + kCard - 34, isWishlisted ? y + 24 : y + 30);
+        c.fillRect({x, y, size, size}, rgba(0, 0, 0, 150), 10);
+        drawLock(c, isWishlisted ? x + size - 54 : x + size - 34, isWishlisted ? y + 24 : y + 30);
         if (planBadge) {
             int w = std::min(maxLeftW, fonts_.bold.measure(planBadge, 11) + 14);
-            Rect badge{x + 10, y + kCard - 34, w, 24};
+            Rect badge{x + 10, y + size - 34, w, 24};
             c.fillRect(badge, rgba(0, 0, 0, 220), 4);
             fonts_.bold.draw(c, planBadge, badge.x + (badge.w - fonts_.bold.measure(planBadge, 11)) / 2,
                              fonts_.bold.centeredY(badge.y, badge.h, 11), 11, kWhite);
         }
     } else if (showPlan) {
         int w = std::min(maxLeftW, fonts_.bold.measure(planBadge, 11) + 14);
-        Rect badge{x + 10, y + kCard - 34, w, 24};
+        Rect badge{x + 10, y + size - 34, w, 24};
         c.fillRect(badge, rgba(0, 0, 0, 220), 4);
         fonts_.bold.draw(c, planBadge, badge.x + (badge.w - fonts_.bold.measure(planBadge, 11)) / 2,
                          fonts_.bold.centeredY(badge.y, badge.h, 11), 11, kWhite);
@@ -849,7 +853,7 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
         }
 
         int pillW = kPadX * 2 + avatarsW + textW;
-        Rect pill{x + 10, y + kCard - 10 - kPillH, pillW, kPillH};
+        Rect pill{x + 10, y + size - 10 - kPillH, pillW, kPillH};
         c.fillRect(pill, rgba(0, 0, 0, 215), kPillH / 2);
         c.strokeRect(pill, rgba(255, 255, 255, 50), 1, kPillH / 2);
 
@@ -885,8 +889,8 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
     if (focused) {
         // Xbox-style green focus treatment: one soft outer ring plus a crisp
         // inner edge, without a costly animation or extra image pass.
-        c.strokeRect({x - 7, y - 7, kCard + 14, kCard + 14}, rgba(80, 220, 170, 110), 8, 16);
-        c.strokeRect({x - 3, y - 3, kCard + 6, kCard + 6}, rgba(130, 255, 205, 255), 3, 12);
+        c.strokeRect({x - 7, y - 7, size + 14, size + 14}, rgba(80, 220, 170, 110), 8, 16);
+        c.strokeRect({x - 3, y - 3, size + 6, size + 6}, rgba(130, 255, 205, 255), 3, 12);
     }
 }
 
@@ -903,7 +907,7 @@ void AppUi::drawGrid(Canvas& c, const std::vector<GameTile>& tiles, int x0, int 
         if (y + kCard + 40 < clipTop) continue;
         if (y > kH) break;
         bool focused = static_cast<int>(i) == focus;
-        drawCard(c, tiles[i], x, y, focused, false);
+        drawCard(c, tiles[i], x, y, focused, false, kCard);
         auto name = fonts_.semibold.wrap(tiles[i].name, 20, kCard, 1);
         if (!name.empty()) fonts_.semibold.draw(c, name[0], x, y + kCard + 12, 20, focused ? kWhite : kGray);
     }
@@ -949,7 +953,7 @@ void AppUi::drawLibrary(Canvas& c, uint64_t nowMs) {
         int x = left + L.colOf[i] * kCardPitch;
         const GameTile* t = libraryTile(static_cast<int>(i));
         bool focused = static_cast<int>(i) == gridFocus_;
-        drawCard(c, *t, x, y, focused, t->gamePassIncluded);
+        drawCard(c, *t, x, y, focused, t->gamePassIncluded, kCard);
         if (hidden_.count(t->productId)) c.fillRect({x, y, kCard, kCard}, rgba(0, 0, 0, 120), 10);
         auto name = fonts_.semibold.wrap(t->name, 20, kCard, 1);
         if (!name.empty()) fonts_.semibold.draw(c, name[0], x, y + kCard + 12, 20, focused ? kWhite : kGray);
@@ -1257,15 +1261,15 @@ void AppUi::drawDashboardHome(Canvas& c, uint64_t nowMs) {
                                  fonts_.semibold.centeredY(r.y, r.h, px), px, kWhite);
         }
         fonts_.semibold.draw(c, "Showing " + std::to_string(dashboardTiles_.size()) + " games",
-                             kHomeContentX + 22, 256, 18, kGray);
+                             kHomeContentX + 22, 306, 18, kGray);
         Str sortName = librarySort_ == LibrarySort::AZ ? Str::SortAZ
                        : librarySort_ == LibrarySort::Console ? Str::SortConsole : Str::SortRecent;
         std::string sortLabel = "Sort: " + std::string(tr(sortName));
         const int sortW = fonts_.semibold.measure(sortLabel, 16);
         const int sortX = kW - 310;
-        fonts_.semibold.draw(c, sortLabel, sortX, 256, 16, kGray);
+        fonts_.semibold.draw(c, sortLabel, sortX, 306, 16, kGray);
         // Compact sort/grid glyphs on the right edge, drawn from primitives.
-        const float sx = static_cast<float>(kW - 70), sy = 266.0f;
+        const float sx = static_cast<float>(kW - 70), sy = 316.0f;
         for (int i = 0; i < 3; ++i) c.fillRect({static_cast<int>(sx) - 12, static_cast<int>(sy) - 9 + i * 8, 5, 5}, kGray, 1);
         c.line(sx - 3, sy - 6, sx + 10, sy - 6, 1.8f, kGray);
         c.line(sx - 3, sy + 2, sx + 10, sy + 2, 1.8f, kGray);
@@ -1278,17 +1282,19 @@ void AppUi::drawDashboardHome(Canvas& c, uint64_t nowMs) {
                              kHomeContentX + 22, 190, 18, kGray);
     }
 
+    const bool libraryPage = dashboardPage_ <= 1;
+    const int rowsTop = dashboardRowsVisibleTop(libraryPage);
     const int scroll = static_cast<int>(std::lround(dashboardScroll_.value));
     const int visibleFirstRow = std::max(0, (scroll - 304) / 304);
     const size_t first = static_cast<size_t>(visibleFirstRow) * kLibraryCols;
-    c.setClip({kHomeContentX, kDashboardRowsVisibleTop, kW - kHomeContentX, kDashboardBottom - kDashboardRowsVisibleTop});
+    c.setClip({kHomeContentX, rowsTop, kW - kHomeContentX, kDashboardBottom - rowsTop});
     for (size_t i = first; i < dashboardTiles_.size(); ++i) {
-        const Rect tile = dashboardTileRect(static_cast<int>(i), scroll);
+        const Rect tile = dashboardTileRect(static_cast<int>(i), scroll, libraryPage);
         if (tile.y > kDashboardBottom) break;
-        if (tile.y + tile.h < kDashboardRowsVisibleTop) continue;
+        if (tile.y + tile.h < rowsTop) continue;
         const bool selected = static_cast<int>(i) == dashboardFocus_;
         const GameTile& game = dashboardTiles_[i];
-        drawCard(c, game, tile.x, tile.y, selected, game.gamePassIncluded || game.gamePassCatalogMember);
+        drawCard(c, game, tile.x, tile.y, selected, game.gamePassIncluded || game.gamePassCatalogMember, kDashboardCard);
         // Bottom shade and title are painted before the status/control badges in
         // drawCard on purpose: badges remain legible and retain their semantics.
         // The cover title itself is also printed immediately beneath the tile.
@@ -1296,8 +1302,8 @@ void AppUi::drawDashboardHome(Canvas& c, uint64_t nowMs) {
         if (!name.empty()) fonts_.semibold.draw(c, name[0], tile.x, tile.y + tile.h + 10, 19, selected ? kWhite : kGray);
     }
     c.clearClip();
-    c.gradientV({0, 0, kW, kDashboardRowsVisibleTop}, rgba(7, 10, 16, 155), withAlpha(kBg, 22));
-    c.gradientV({0, kDashboardRowsVisibleTop, kW, 14}, kBg, withAlpha(kBg, 0));
+    c.gradientV({0, 0, kW, rowsTop}, rgba(7, 10, 16, 155), withAlpha(kBg, 22));
+    c.gradientV({0, rowsTop, kW, 14}, kBg, withAlpha(kBg, 0));
 
     if (dashboardTiles_.empty()) {
         if (dashboardPage_ <= 1 && !ownedKnown_) {
@@ -1431,7 +1437,7 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
                 if (cy > kH) break;
                 int cx = gridLeft + c_col * kCardPitch;
                 bool focused = static_cast<int>(r) == focusRow_ && static_cast<int>(i) == focusCol_[r];
-                drawCard(c, row.tiles[i], cx, cy, focused, row.gamePassBadges);
+                drawCard(c, row.tiles[i], cx, cy, focused, row.gamePassBadges, kCard);
                 if (hidden_.count(row.tiles[i].productId)) c.fillRect({cx, cy, kCard, kCard}, rgba(0, 0, 0, 120), 10);
                 auto name = fonts_.semibold.wrap(row.tiles[i].name, 20, kCard, 1);
                 if (!name.empty()) fonts_.semibold.draw(c, name[0], cx, cy + kCard + 12, 20, focused ? kWhite : kGray);

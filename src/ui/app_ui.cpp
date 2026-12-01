@@ -581,7 +581,8 @@ void AppUi::rebuildDashboardTiles(bool keepFocus) {
         if (it != dashboardTiles_.end()) dashboardFocus_ = static_cast<int>(it - dashboardTiles_.begin());
     }
     dashboardFocus_ = std::clamp(dashboardFocus_, 0, std::max(0, static_cast<int>(dashboardTiles_.size()) - 1));
-    constexpr int kPitchY = 304, kVisibleBelowTop = kH - 298 - 88;
+    constexpr int kPitchY = 304;
+    const int kVisibleBelowTop = kH - (dashboardPage_ <= 1 ? 390 : 218) - 88;
     const int totalRows = (static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols;
     const int maxScroll = std::max(0, totalRows * kPitchY - kVisibleBelowTop);
     dashboardScroll_.target = std::clamp(std::max(0, dashboardFocus_ / kLibraryCols - 1) * kPitchY, 0, maxScroll);
