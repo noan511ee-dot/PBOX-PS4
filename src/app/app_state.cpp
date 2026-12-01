@@ -14,7 +14,13 @@ std::mutex g_settingsMutex;
 Settings g_settings;
 std::atomic<uint64_t> g_settingsVersion{1};
 std::string settingsPath() { return platform::dataDir() + "/settings.json"; }
-bool allow1440Locked() { return std::max(g_settings.maxHeightCloud, g_settings.maxHeightHome) >= 1440; }
+bool allow1440Locked() {
+#if defined(XC_TARGET_PS4) || defined(__ORBIS__) || defined(__PS4__)
+    return false;  // PS4's current H.264 hardware path is bounded to 1920x1088.
+#else
+    return std::max(g_settings.maxHeightCloud, g_settings.maxHeightHome) >= 1440;
+#endif
+}
 void refreshSettingsUiLocked() {
     ++g_settingsVersion;
     if (g_ui) g_ui->setSettings(ui::choiceFromSettings(g_settings));
@@ -23,6 +29,7 @@ std::atomic<int> g_command{kSignIn};
 std::atomic<bool> g_cancel{false};
 std::mutex g_argMutex;
 ui::GameTile g_playTile;
+std::string g_accountId;
 std::mutex g_playerMutex;
 StreamPlayer* g_player = nullptr;
 std::mutex g_infoMutex;

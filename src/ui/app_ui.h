@@ -20,6 +20,7 @@
 #include <set>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <string_view>
 #include <vector>
 
@@ -42,6 +43,10 @@ struct GameTile {
     // False once the account's titles are known and this one isn't among
     // them (bought separately, or not in the subscription).
     bool playable = true;
+    // A distinct, plan-based Game Pass entitlement in My games; not ownership.
+    bool gamePassIncluded = false;
+    // The product is present in the Game Pass membership feed (not merely the cloud gallery).
+    bool gamePassCatalogMember = false;
     // Not playable, but streams in the cloud once bought.
     bool purchasable = false;
     // Free in the store (free-to-play): the "Free" search filter.
@@ -74,6 +79,12 @@ struct ConsoleTile {
     std::string serverId, name;
     std::string type;   // "XboxSeriesX", "XboxOne"...
     std::string power;  // "On", "ConnectedStandby", "Off"...
+};
+
+struct XboxAccountChoice {
+    std::string id;       // local random id; no credential material
+    std::string gamertag;
+    std::string gamerpicUrl; // optional cached public avatar URL
 };
 
 struct GameRow {
@@ -132,6 +143,7 @@ struct SettingsChoice {
     int videoDecoder = 0;      // 0 Hardware, 1 Software
     bool highRefresh = false;  // 120 Hz output while a game streams
     int maxBitrateMbps = 0;    // 0 automatic, else 5 / 10 / 15 / 20 / 25 / 30 / 35 / 40 / 45 / 50
+    int performanceMode = 0;   // 0 Manual, 1 Performance, 2 Quality
     int gameVolume = 100;      // percent: 25 / 50 / 75 / 100 / 150
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
     bool previewFeatures = true; // xCloud preview client identification & ad-supported F2P streaming
@@ -144,6 +156,10 @@ struct SettingsChoice {
     input::TouchpadShortcuts touchpadShortcuts = input::defaultTouchpadShortcuts();
     int voiceRouting = 0;      // 0 Auto (DualSense pad speaker if available), 1 Always TV/Headset
     bool syncTrophies = false; // Xbox achievement to PlayStation trophy conversion
+    bool sharePresence = false; // optional, temporary active-session count; off by default
+    bool startupAnimationEnabled = true;
+    int startupAnimation = 0;   // 0 PBOX, 1 Xbox 360, 2 Xbox One, 3 Xbox One X
+    bool startupSound = true;
     std::map<std::string, uint64_t> titlePlaytime; // accumulated playtime in seconds
 };
 
@@ -198,11 +214,13 @@ std::vector<SettingsRowPos> visibleGameSettingsRows(const UiCaps& caps, bool cus
 
 // The largest stick dead zone Settings offers, in percent of the travel.
 constexpr int kMaxDeadzone = 30;
-constexpr int kSettingRows = 26;  // language, resolution, region, dead zone, triggers, confirm, light bar, updates,
+constexpr int kSettingRows = 33;  // language, resolution, region, dead zone, triggers, confirm, light bar, updates,
                                   // sign-in country, 120 Hz output, bitrate cap, game volume, keyboard keys,
                                   // display mode (a desktop's window), controller buttons, gyro aiming, queue chime,
                                   // check sign-in, network test, support project, video decoder, audio-to-haptics,
-                                  // touchpad shortcuts, restore defaults, sync trophies, remove trophies
+                                  // touchpad shortcuts, restore defaults, sync trophies, remove trophies,
+                                  // account management, optional active-session sharing, local PIN,
+                                  // startup animation enabled, startup animation choice, startup sound
 
 struct SignInStage {
     std::string name;
@@ -220,6 +238,7 @@ struct RegionNetStat {
     std::string name;
     int rttMs = -1;
     int jitterMs = -1;
+    bool approximate = false;
 };
 
 struct NetworkTestState {
@@ -250,7 +269,11 @@ enum class Action {
     SyncTrophies,   // synchronize Xbox achievements to PlayStation trophies
     RemoveTrophies, // remove local PSBox trophy packages
     TestQueueAlert, // play test chime and vibration for queue-ready alert
-    ResetSettings   // restore settings to default
+    ResetSettings,  // restore settings to default
+    SwitchAccount,  // accountId identifies an already saved account
+    AddAccount,     // start a separate Microsoft device-code sign-in
+    RemoveAccount,  // remove the active account's local token store
+    ManagePin       // set/change/remove the local app PIN
 };
 
 // How "Your games" is sorted (R3).
@@ -275,6 +298,7 @@ struct UiEvent {
     LibrarySort librarySort = LibrarySort::Recent;
     std::string reportWhat;  // Report: the error on screen (empty from Settings)
     std::string url;         // OpenUrl
+    std::string accountId;   // account management actions
 };
 
 // "SOUTHCENTRALUS" -> "South Central US".
@@ -291,6 +315,7 @@ public:
 
     // --- Model -------------------------------------------------------------
     void showSplash(const std::string& status);
+    void showAccountChooser();
     void showSignIn(const std::string& code, const std::string& url);
     // The signed-in account, top right; `gamerscore` (digits) under the name.
     void setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore = {});
@@ -298,6 +323,7 @@ public:
     // "Essential"...; "GamePass" for a member whose plan isn't known); empty
     // for none (nothing shown).
     void setSubscription(const std::string& plan);
+    void setAccounts(std::vector<XboxAccountChoice> accounts, const std::string& activeId);
     // From the title list: a Game Pass member or not; only when the plan
     // itself isn't known ("GamePass" or nothing).
     void setMembership(bool member);
@@ -330,6 +356,8 @@ public:
     void setPlaytime(int64_t remainingSeconds, int64_t maxSeconds, bool unlimited = false);
     void setTrophySyncing(bool active);
     bool trophySyncing() const;
+    // True during the short quiet period after Home navigation/scroll input.
+    bool recentlyNavigated(uint64_t nowMs, uint64_t quietMs) const;
     // Store prices, formatted: productId -> {now, regular (empty unless on sale)}.
     void setPrices(const std::map<std::string, PriceInfo>& prices);
     // Saved preferences: hidden games, the "Your games" order, favorites, and wishlist.
@@ -385,6 +413,7 @@ public:
     bool isFreeAccountLocked() const;
     bool isEffectivePlayable(const GameTile& t) const;
     bool isEffectivePlayableLocked(const GameTile& t) const;
+    bool canAttemptLaunchLocked(const GameTile& t) const;
     // The sign-in refused by xCloud: an error that also offers to sign in as
     // another country (Square), and Settings (Options).
     void showRegionRefused(const std::string& message);
@@ -531,11 +560,14 @@ private:
     void drawSplash(Canvas& c, uint64_t nowMs);
     void drawSignIn(Canvas& c, uint64_t nowMs);
     void drawHome(Canvas& c, uint64_t nowMs);
+    void drawDashboardHome(Canvas& c, uint64_t nowMs);
     void drawTabs(Canvas& c);
     void drawConsoles(Canvas& c, uint64_t nowMs);
     void drawLibrary(Canvas& c, uint64_t nowMs);
     void drawSearch(Canvas& c, uint64_t nowMs);
     void drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, bool gamePassBadge);
+    void drawHomeTile(Canvas& c, const GameTile& t, int x, int y, int w, int h, bool focused, bool square,
+                      bool gamePassBadge);
     // A grid of cards with names below; `focus` < 0: none highlighted.
     void drawGrid(Canvas& c, const std::vector<GameTile>& tiles, int x0, int y0, int cols, float scroll, int focus,
                   int clipTop);
@@ -550,6 +582,9 @@ private:
     };
     const LibraryLayout& libraryLayout() const;
     const GameTile* libraryTile(int index) const;
+    // Builds the visible dashboard list from the existing library/catalog feeds.
+    // Page ids: 0 My games, 1 Full library, 2 Friends playing, 3 Recents.
+    void rebuildDashboardTiles(bool keepFocus = true);
     // Applies hiding and sorting to the received lists (caller holds mutex_).
     // `keepPosition`: the cursor stays where it is on screen (same section
     // and place, same row and column) instead of following its game.
@@ -574,6 +609,8 @@ private:
     std::vector<std::string> poolGenres() const;  // the genres of the tab's games, most common first
     bool anyFilter() const;
     void handleHome(const NavInput& in, UiEvent& ev);
+    // The header's round buttons (tabs, search, settings): opened by pad, keys or click.
+    void activateNav(int i, UiEvent& ev);
     void handleSearchKeys(const NavInput& in);
     // The x of the middle of each item on a row of the search keyboard
     // (letters, wide keys, the two rows of filters), as drawn: up / down
@@ -591,6 +628,7 @@ private:
     void drawSettings(Canvas& c);
     void drawUpdatePrompt(Canvas& c);
     void drawUpdateNotesModal(Canvas& c);
+    void drawUpdateManual(Canvas& c);  // the update window of a build that doesn't update itself
     void formatUpdateNotes();
     void drawQuitPrompt(Canvas& c);
     void drawReport(Canvas& c);
@@ -621,6 +659,11 @@ private:
     void drawDonationModal(Canvas& c);
     void drawTrophyDisclaimerModal(Canvas& c);
     void drawRemoveTrophiesConfirmModal(Canvas& c);
+    void drawRemoveAccountConfirmModal(Canvas& c);
+    void drawAccountManagerModal(Canvas& c);
+    void openAccountManager();
+    void focusAccountManagerItem(int index);
+    void selectAccountManagerItem(int index, UiEvent& ev);
     void openAchievements();
     void drawAchievementsModal(Canvas& c, uint64_t nowMs);
     // A modal panel over Settings with its title; returns its rectangle.
@@ -657,11 +700,19 @@ private:
     std::vector<Anim> rowScroll_;
     Anim rowY_;
     Tab tab_ = Tab::GamePass;
+    int dashboardPage_ = 0;
+    int dashboardFilter_ = 0;  // 0 all, 1 permanently owned, 2 Game Pass, 3 EA-published Game Pass
+    int dashboardFocus_ = 0;
+    int dashboardToolbarFocus_ = -1;
+    bool sidebarCollapsed_ = false;
+    std::vector<GameTile> dashboardTiles_;
+    Anim dashboardScroll_;
     std::vector<ConsoleTile> consoles_;
     bool allow1440_ = false;
     bool consolesKnown_ = false;
     int consoleFocus_ = 0;
     std::vector<GameTile> owned_, purchasable_, hiddenTiles_;  // as shown
+    uint64_t lastHomeNavigationMs_ = 0;
     // As received, before hiding and sorting (rebuild() derives the above).
     std::vector<GameRow> allRows_;
     std::vector<GameTile> allOwned_, allPurchasable_;
@@ -689,6 +740,9 @@ private:
     bool searching_ = false;  // the search of `tab_` is open
     std::vector<GameTile> gamePassPool_, libraryPool_, results_;
     std::string query_;
+    std::unordered_map<std::string, Image> tileTrim_;  // home tiles without their bottom strip
+    int navFocus_ = -1;  // the header button the pad is on (-1: the rows have the focus)
+    int homeCycleIndex_ = 0;  // last Home header action, for direct L1/R1 cycling
     bool searchOnKeys_ = true;
     int keyRow_ = 0, keyCol_ = 0;
     int resultFocus_ = 0;
@@ -727,6 +781,7 @@ private:
     };
     std::map<std::string, DetailInfo> detailInfo_;  // fetched on demand, by product id
     std::string updateCurrent_, updateAvailable_, updateNotes_;
+    bool updateManual_ = false;  // the pop-up shows the page's QR code (no in-place update on this build)
     bool updateChecking_ = false;
     SignInCheckState signInCheck_;
     NetworkTestState networkTest_;
@@ -786,6 +841,13 @@ private:
     std::vector<uint32_t> wheel_;  // the wheel's pixels at wheelValue_
     float wheelValue_ = -1;
     int settingsRow_ = 0;
+    bool settingsSidebarFocus_ = false;
+    int settingsGridScrollRow_ = 0;
+    std::vector<XboxAccountChoice> accounts_;
+    std::string activeAccountId_;
+    bool accountManagerOpen_ = false;
+    bool startupAccountChooser_ = false;
+    int accountManagerFocus_ = 0, accountManagerScroll_ = 0;
     bool dropdownOpen_ = false;  // the list of the focused settings row
     int dropdownIndex_ = 0, dropdownTop_ = 0;
     uint64_t signOutHoldStart_ = 0;  // TOUCHPAD hold in progress
@@ -795,6 +857,8 @@ private:
     int trophyDisclaimerFocus_ = 0; // 0 = Estou ciente, 1 = Cancelar
     bool removeTrophiesConfirmOpen_ = false;
     int removeTrophiesFocus_ = 1;   // 0 = Remover, 1 = Cancelar
+    bool removeAccountConfirmOpen_ = false;
+    int removeAccountFocus_ = 1;
     bool trophySyncing_ = false;
     void drawSignOutHold(Canvas& c, uint64_t nowMs);
     std::string toast_;

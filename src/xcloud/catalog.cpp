@@ -9,6 +9,7 @@
 
 #include "net/http.h"
 #include "util/json.h"
+#include "xcloud/diagnostics.h"
 
 namespace xc::xcloud {
 
@@ -27,14 +28,18 @@ std::string describe(const net::Response& r) {
 uint8_t parsePassPlan(const json::Value& passes) {
     if (passes.has("CFQ7TTC0K5DJ")) return kPlanEssential;
     if (passes.has("CFQ7TTC0P85B")) return kPlanPremium;
-    return kPlanUltimate;
+    if (passes.has("CFQ7TTC0KHS0")) return kPlanUltimate;
+    // Do not infer Ultimate when catalog metadata is absent, malformed, or
+    // contains an unrecognized pass ID. The Xbox service remains authoritative
+    // at launch; treating unknown as Ultimate falsely locks lower-tier users.
+    return kPlanNone;
 }
 
 }  // namespace
 
 uint8_t productPlanFromJson(const std::string& passMetadataJson) {
     auto j = json::parse(passMetadataJson);
-    return j ? parsePassPlan(*j) : kPlanUltimate;
+    return j ? parsePassPlan(*j) : kPlanNone;
 }
 
 uint8_t planTier(const std::string& subscription) {
@@ -54,13 +59,17 @@ bool planIncludes(uint8_t plan, uint8_t gamePlan, bool freeInStore) {
 bool fetchList(const std::string& siglId, const std::string& market, const std::string& language, ProductList& out,
                std::string& err) {
     net::Request req;
-    req.url = "https://catalog.gamepass.com/sigls/v2?id=" + siglId + "&market=" + market + "&language=" + language;
+    const bool cloudV3 = siglId == sigl::kCloudAllGames || siglId == sigl::kStreamYourOwn;
+    req.url = "https://catalog.gamepass.com/sigls/" + std::string(cloudV3 ? "v3" : "v2") + "?id=" + siglId +
+              "&market=" + market + "&language=" + language;
+    if (cloudV3) req.url += "&subscriptionContext=none&platformContext=Cloud%3AXGPUWEB";
     req.headers = {{"Cache-Control", "no-cache"},
                    {"Pragma", "no-cache"},
                    {"ms-cv", "0.0"},
                    {"calling-app-name", "xcloud-ps5"},
                    {"calling-app-version", "0.1"}};
     auto r = net::perform(req);
+    logServiceJson(cloudV3 ? "Display Catalog sigls/v3" : "Display Catalog sigls/v2", r.status, r.body);
     auto j = json::parse(r.body);
     if (!r.ok() || !j || (!j->isArray() && !(j->isObject() && j->has("productIds")))) {
         err = "catalog list " + siglId + ": " + describe(r);
@@ -108,6 +117,9 @@ bool fetchProducts(const std::vector<std::string>& ids, const std::string& marke
                        {"calling-app-version", "0.1"}};
         req.body = body.dump();
         auto r = net::perform(req);
+        logServiceJson(full ? "Display Catalog v3/products RemoteHighSapphire0"
+                            : "Display Catalog v3/products RemoteLowJade0",
+                       r.status, r.body);
         auto j = json::parse(r.body);
         if (!r.ok() || !j) {
             err = "catalog products: " + describe(r);

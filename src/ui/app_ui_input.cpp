@@ -4,8 +4,168 @@
 
 namespace xc::ui {
 
+void AppUi::focusAccountManagerItem(int index) {
+    const int accountCount = static_cast<int>(accounts_.size());
+    const int itemCount = startupAccountChooser_ ? accountPickerItemCount(accountCount) : accountMenuItemCount(accountCount);
+    const int visible = startupAccountChooser_ ? accountPickerVisibleItems(accountCount) : accountMenuVisibleRows(accountCount);
+    accountManagerFocus_ = std::clamp(index, 0, itemCount - 1);
+    if (accountManagerFocus_ < accountManagerScroll_) accountManagerScroll_ = accountManagerFocus_;
+    if (accountManagerFocus_ >= accountManagerScroll_ + visible)
+        accountManagerScroll_ = accountManagerFocus_ - visible + 1;
+    accountManagerScroll_ = std::clamp(accountManagerScroll_, 0, std::max(0, itemCount - visible));
+}
+
+void AppUi::openAccountManager() {
+    accountManagerOpen_ = true;
+    startupAccountChooser_ = false;
+    removeAccountConfirmOpen_ = false;
+    accountManagerScroll_ = 0;
+    int selected = static_cast<int>(accounts_.size());  // Add account if the active entry is not indexed.
+    for (size_t i = 0; i < accounts_.size(); ++i) {
+        if (accounts_[i].id == activeAccountId_) {
+            selected = static_cast<int>(i);
+            break;
+        }
+    }
+    focusAccountManagerItem(selected);
+    dirty_ = true;
+}
+
+void AppUi::selectAccountManagerItem(int index, UiEvent& ev) {
+    const int accountCount = static_cast<int>(accounts_.size());
+    const bool startupChoice = startupAccountChooser_;
+    if (startupChoice) {
+        accountManagerOpen_ = false;
+        startupAccountChooser_ = false;
+        if (index == 0) {
+            ev.action = Action::AddAccount;
+        } else if (index > 0 && index <= accountCount) {
+            ev.action = Action::SwitchAccount;
+            ev.accountId = accounts_[static_cast<size_t>(index - 1)].id;
+        }
+        dirty_ = true;
+        return;
+    }
+    if (index >= 0 && index < accountCount) {
+        accountManagerOpen_ = false;
+        startupAccountChooser_ = false;
+        if (accounts_[static_cast<size_t>(index)].id != activeAccountId_) {
+            ev.action = Action::SwitchAccount;
+            ev.accountId = accounts_[static_cast<size_t>(index)].id;
+        }
+    } else if (index == accountCount) {
+        accountManagerOpen_ = false;
+        startupAccountChooser_ = false;
+        ev.action = Action::AddAccount;
+    } else if (index == accountCount + 1 && accountCount > 0) {
+        removeAccountConfirmOpen_ = true;
+        removeAccountFocus_ = 1;  // default to Cancel
+    } else if (index == accountCount + 1 + (accountCount > 0 ? 1 : 0)) {
+        accountManagerOpen_ = false;
+        startupAccountChooser_ = false;
+        homeCycleIndex_ = 5;
+        screen_ = Screen::Settings;
+        settingsRow_ = 1;
+        settingsSidebarFocus_ = false;
+        settingsGridScrollRow_ = 0;
+        settingsFromError_ = false;
+        settingsCountry_ = settings_.loginCountry;
+        dropdownOpen_ = false;
+        filterList_ = -1;
+    }
+    dirty_ = true;
+}
+
+void AppUi::activateNav(int i, UiEvent& ev) {
+    // Caller holds mutex_.
+    navFocus_ = -1;
+    homeCycleIndex_ = i;
+    if (i < 4) {
+        dashboardPage_ = i;
+        tab_ = i == 1 ? Tab::Library : Tab::GamePass;
+        searching_ = false;
+        rebuildDashboardTiles(false);
+        dirty_ = true;
+    } else if (i == 4) {
+        dashboardPage_ = 4;
+        tab_ = Tab::Consoles;
+        searching_ = false;
+        ev.action = Action::ConsolesShown;
+        dirty_ = true;
+    } else if (i == 5) {
+        if (tab_ == Tab::Consoles) { tab_ = Tab::GamePass; dashboardPage_ = 0; }
+        searching_ = true;
+        searchOnKeys_ = true;
+        query_.clear();
+        runSearch();
+        dirty_ = true;
+    } else if (i == 6) {
+        openAccountManager();
+    } else {
+        screen_ = Screen::Settings;
+        settingsRow_ = 1;
+        settingsSidebarFocus_ = false;
+        settingsGridScrollRow_ = 0;
+        settingsFromError_ = false;
+        settingsCountry_ = settings_.loginCountry;
+        dropdownOpen_ = false;
+        filterList_ = -1;
+        dirty_ = true;
+    }
+}
+
 void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     // Caller holds mutex_.
+    if (in.nowMs && (in.up || in.down || in.left || in.right || in.scrollRows || in.scrollCards))
+        lastHomeNavigationMs_ = in.nowMs;
+    if ((in.l1 || in.r1) && !startupAccountChooser_) {
+        const int current = navFocus_ >= 0 ? navFocus_ : homeCycleIndex_;
+        const int next = (current + (in.r1 ? 1 : kNavCycleCount - 1)) % kNavCycleCount;
+        accountManagerOpen_ = false;
+        removeAccountConfirmOpen_ = false;
+        searching_ = false;
+        searchOnKeys_ = true;
+        activateNav(next, ev);
+        dirty_ = true;
+        return;
+    }
+    if (accountManagerOpen_) {
+        if (removeAccountConfirmOpen_) {
+            if (in.back || in.options) {
+                removeAccountConfirmOpen_ = false;
+            } else {
+                if (in.left) removeAccountFocus_ = 0;
+                if (in.right) removeAccountFocus_ = 1;
+                if (in.accept) {
+                    removeAccountConfirmOpen_ = false;
+                    if (removeAccountFocus_ == 0) {
+                        accountManagerOpen_ = false;
+                        startupAccountChooser_ = false;
+                        ev.action = Action::RemoveAccount;
+                        ev.accountId = activeAccountId_;
+                    }
+                }
+            }
+            dirty_ = true;
+            return;
+        }
+        if (startupAccountChooser_) {
+            if (in.left || in.up) focusAccountManagerItem(accountManagerFocus_ - 1);
+            else if (in.right || in.down) focusAccountManagerItem(accountManagerFocus_ + 1);
+            if (in.accept) selectAccountManagerItem(accountManagerFocus_, ev);
+        } else {
+            if (in.back || in.options) {
+                accountManagerOpen_ = false;
+            } else {
+                if (in.scrollRows) focusAccountManagerItem(accountManagerFocus_ + in.scrollRows);
+                else if (in.up) focusAccountManagerItem(accountManagerFocus_ - 1);
+                else if (in.down) focusAccountManagerItem(accountManagerFocus_ + 1);
+                if (in.accept) selectAccountManagerItem(accountManagerFocus_, ev);
+            }
+        }
+        dirty_ = true;
+        return;
+    }
     if ((in.scrollRows || in.scrollCards) && !(searching_ && searchOnKeys_)) {
         // Smooth scrolling: the rows and cards it moved by since the last
         // pass, one step at a time (the view glides after the focus).
@@ -26,22 +186,16 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
         if (in.scrollCards) steps(in.scrollCards, false);
         return;
     }
-    if (in.l1 || in.r1) {
-        // Game Pass, Your games, My consoles, round.
-        int n = static_cast<int>(tab_) + (in.r1 ? 1 : 2);
-        tab_ = static_cast<Tab>(n % 3);
-        searching_ = false;
-        dirty_ = true;
-        if (tab_ == Tab::Consoles) ev.action = Action::ConsolesShown;
-        return;
-    }
     if (in.l3 && !searching_) {
         ev.action = Action::RefreshLibrary;
         return;
     }
     if (in.options) {
+        homeCycleIndex_ = 5;
         screen_ = Screen::Settings;
-        settingsRow_ = 0;
+        settingsRow_ = 1;
+        settingsSidebarFocus_ = false;
+        settingsGridScrollRow_ = 0;
         settingsFromError_ = false;
         settingsCountry_ = settings_.loginCountry;
         dropdownOpen_ = false;
@@ -50,6 +204,7 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
         return;
     }
     if (in.triangle && !searching_ && tab_ != Tab::Consoles) {  // search this tab
+        homeCycleIndex_ = 3;
         searching_ = true;
         searchOnKeys_ = true;
         query_.clear();
@@ -73,6 +228,9 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
             return;
         }
         if (in.square && !query_.empty()) {  // delete without going back to the keys
+            // Remove one UTF-8 code point, not just its final byte.
+            while (!query_.empty() && (static_cast<unsigned char>(query_.back()) & 0xC0) == 0x80)
+                query_.pop_back();
             query_.pop_back();
             runSearch();
             searchOnKeys_ = results_.empty();
@@ -86,6 +244,118 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
         if (in.accept && resultFocus_ < static_cast<int>(results_.size()))
             openDetails(results_[static_cast<size_t>(resultFocus_)]);
         return;
+    }
+    // The header's six buttons: Up at the top of a tab goes to them, Left /
+    // Right enters the page; Up / Down move along the vertical sidebar.
+    if (navFocus_ >= 0) {
+        if (in.up && navFocus_ > 0) {
+            --navFocus_;
+        } else if (in.down && navFocus_ + 1 < kNavCount) {
+            ++navFocus_;
+        } else if (in.down && navFocus_ == kNavCount - 1) {
+            sidebarCollapsed_ = !sidebarCollapsed_;
+            dirty_ = true;
+            return;
+        } else if (in.right || in.back) {
+            navFocus_ = -1;
+        } else if (in.accept) {
+            activateNav(navFocus_, ev);
+        }
+        dirty_ = true;
+        return;
+    }
+    if (dashboardPage_ >= 0 && dashboardPage_ < 4 && !searching_) {
+        auto updateScroll = [&]() {
+            const int totalRows = (static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols;
+            const int maxScroll = std::max(0, totalRows * 304 - (kH - 298 - 88));
+            dashboardScroll_.target = std::clamp(std::max(0, dashboardFocus_ / kLibraryCols - 1) * 304, 0, maxScroll);
+        };
+        if (in.back) {
+            if (dashboardPage_ != 0) {
+                dashboardPage_ = 0;
+                tab_ = Tab::GamePass;
+                rebuildDashboardTiles(false);
+                dirty_ = true;
+            }
+            return;
+        }
+        if (dashboardToolbarFocus_ >= 0) {
+            if (in.up) {
+                dashboardToolbarFocus_ = -1;
+                navFocus_ = dashboardPage_;
+            } else if (in.down) {
+                dashboardToolbarFocus_ = -1;
+            } else if (in.left) {
+                dashboardToolbarFocus_ = std::max(0, dashboardToolbarFocus_ - 1);
+            } else if (in.right) {
+                dashboardToolbarFocus_ = std::min(dashboardPage_ <= 1 ? 4 : 1, dashboardToolbarFocus_ + 1);
+            } else if (in.accept) {
+                if (dashboardToolbarFocus_ < 2) {
+                    activateNav(dashboardToolbarFocus_, ev);
+                } else {
+                    dashboardFilter_ = dashboardToolbarFocus_ - 1;
+                    rebuildDashboardTiles(false);
+                }
+            }
+            dirty_ = true;
+            return;
+        }
+        if (in.up && (dashboardTiles_.empty() || dashboardFocus_ < kLibraryCols)) {
+            if (dashboardPage_ <= 1) dashboardToolbarFocus_ = 0;
+            else navFocus_ = dashboardPage_;
+            dirty_ = true;
+            return;
+        }
+        if ((in.l2 || in.r2) && dashboardPage_ <= 1) {
+            if (dashboardFilter_ == 0) dashboardFilter_ = in.r2 ? 1 : 3;
+            else dashboardFilter_ = ((dashboardFilter_ - 1 + (in.r2 ? 1 : 2)) % 3) + 1;
+            rebuildDashboardTiles(false);
+            dirty_ = true;
+            return;
+        }
+        if (in.r3 && dashboardPage_ <= 1) {
+            librarySort_ = static_cast<LibrarySort>((static_cast<int>(librarySort_) + 1) %
+                                                    static_cast<int>(LibrarySort::Count));
+            rebuildDashboardTiles(true);
+            prefsEvent(ev);
+            dirty_ = true;
+            return;
+        }
+        if (moveInGrid(dashboardFocus_, static_cast<int>(dashboardTiles_.size()), kLibraryCols, in)) {
+            updateScroll();
+            dirty_ = true;
+        }
+        if (in.accept && dashboardFocus_ >= 0 && dashboardFocus_ < static_cast<int>(dashboardTiles_.size()))
+            openDetails(dashboardTiles_[static_cast<size_t>(dashboardFocus_)]);
+        if (in.square && dashboardFocus_ >= 0 && dashboardFocus_ < static_cast<int>(dashboardTiles_.size()))
+            toggleHidden(dashboardTiles_[static_cast<size_t>(dashboardFocus_)], ev);
+        return;
+    }
+    if (in.up) {
+        bool atTop = false;
+        switch (tab_) {
+            case Tab::GamePass:
+                atTop = rows_.empty() || (focusRow_ == 0 && (!rows_[0].isGrid || focusCol_[0] < kLibraryCols));
+                break;
+            case Tab::Library: {
+                if (!libraryTile(0)) {
+                    atTop = true;
+                } else {
+                    const LibraryLayout& L = libraryLayout();
+                    const int cnt = static_cast<int>(L.rowOf.size());
+                    atTop = L.rowOf[static_cast<size_t>(std::min(gridFocus_, cnt - 1))] == 0;
+                }
+                break;
+            }
+            case Tab::Consoles:
+                atTop = true;
+                break;
+        }
+        if (atTop) {
+            navFocus_ = std::min(2, static_cast<int>(tab_));
+            dirty_ = true;
+            return;
+        }
     }
     switch (tab_) {
         case Tab::Consoles: {
@@ -113,6 +383,10 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
         }
         case Tab::GamePass: {
             if (rows_.empty()) break;
+            if (focusCol_.size() != rows_.size()) focusCol_.resize(rows_.size(), 0);
+            if (rowScroll_.size() != rows_.size()) rowScroll_.resize(rows_.size());
+            focusRow_ = std::clamp(focusRow_, 0, static_cast<int>(rows_.size()) - 1);
+            if (rows_[static_cast<size_t>(focusRow_)].tiles.empty()) break;
             int rows = static_cast<int>(rows_.size());
             const GameRow& curRow = rows_[static_cast<size_t>(focusRow_)];
             int& col = focusCol_[static_cast<size_t>(focusRow_)];
@@ -241,11 +515,134 @@ UiEvent AppUi::onMouseMove(float x, float y) {
     mouseCursorVisible_ = true;
     mouseCursorVisibleUntil_ = platform::nowMs() + 3000;
     dirty_ = true;
-    if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
+    if (screen_ == Screen::Streaming || (screen_ == Screen::Splash && !startupAccountChooser_)) {
+        return ev;
+    }
+    if ((screen_ == Screen::Home || startupAccountChooser_) && accountManagerOpen_ && !updatePrompt_ &&
+        !quitPrompt_ && !reportOpen_) {
+        if (removeAccountConfirmOpen_) {
+            Rect panel{(kW - 1100) / 2, (kH - 430) / 2 - 30, 1100, 430};
+            const int startX = panel.x + (panel.w - (2 * 260 + 40)) / 2;
+            const int yButton = panel.y + panel.h - 88;
+            for (int i = 0; i < 2; ++i) {
+                Rect r{startX + i * 300, yButton, 260, 58};
+                if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+                    removeAccountFocus_ = i;
+            }
+        } else {
+            const int accountCount = static_cast<int>(accounts_.size());
+            if (startupAccountChooser_) {
+                const int visible = accountPickerVisibleItems(accountCount);
+                for (int i = 0; i < visible; ++i) {
+                    const Rect r = accountPickerTile(i, visible);
+                    if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+                        focusAccountManagerItem(accountManagerScroll_ + i);
+                        break;
+                    }
+                }
+            } else {
+                const Rect panel = accountMenuPanel(accountCount);
+                const int visible = accountMenuVisibleRows(accountCount);
+                for (int i = 0; i < visible; ++i) {
+                    const Rect r = accountMenuRow(panel, i);
+                    if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+                        focusAccountManagerItem(accountManagerScroll_ + i);
+                        break;
+                    }
+                }
+            }
+        }
+        return ev;
+    }
+    if (screen_ == Screen::Home && !searching_ && dashboardPage_ >= 0 && dashboardPage_ < 5 &&
+        !reportOpen_ && !updatePrompt_ && !quitPrompt_) {
+        bool overControl = false;
+        for (int i = 0; i < kNavCount; ++i) {
+            const NavSlot slot = homeNavSlot(i, sidebarCollapsed_);
+            if (x >= slot.x && x < slot.x + slot.w && y >= slot.y && y < slot.y + slot.h) {
+                navFocus_ = i;
+                dashboardToolbarFocus_ = -1;
+                overControl = true;
+                break;
+            }
+        }
+        const Rect collapse = homeCollapseRect(sidebarCollapsed_);
+        if (!overControl && x >= collapse.x && x < collapse.x + collapse.w && y >= collapse.y && y < collapse.y + collapse.h) {
+            navFocus_ = -1;
+            dashboardToolbarFocus_ = -1;
+            overControl = true;
+        }
+        if (!overControl && dashboardPage_ <= 1) {
+            for (int i = 0; i < 2; ++i) {
+                const Rect r = dashboardTabRect(i);
+                if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+                    dashboardToolbarFocus_ = i;
+                    navFocus_ = -1;
+                    overControl = true;
+                    break;
+                }
+            }
+            if (!overControl) for (int i = 0; i < 3; ++i) {
+                const Rect r = dashboardFilterRect(i);
+                if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+                    dashboardToolbarFocus_ = i + 2;
+                    navFocus_ = -1;
+                    overControl = true;
+                    break;
+                }
+            }
+        }
+        if (!overControl && dashboardPage_ < 4 && y >= kDashboardRowsVisibleTop && y < kDashboardBottom) {
+            const int scroll = static_cast<int>(std::lround(dashboardScroll_.value));
+            const int firstRow = std::max(0, (scroll - 304) / 304);
+            const int lastRow = std::min((static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols,
+                                         firstRow + 5);
+            for (int row = firstRow; row < lastRow && !overControl; ++row) {
+                for (int col = 0; col < kLibraryCols; ++col) {
+                    const int idx = row * kLibraryCols + col;
+                    if (idx >= static_cast<int>(dashboardTiles_.size())) break;
+                    const Rect r = dashboardTileRect(idx, scroll);
+                    if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+                        if (dashboardFocus_ != idx) {
+                            dashboardFocus_ = idx;
+                            const int totalRows = (static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols;
+                            dashboardScroll_.target = std::clamp(std::max(0, idx / kLibraryCols - 1) * 304,
+                                                                 0, std::max(0, totalRows * 304 - (kH - 298 - 88)));
+                            dirty_ = true;
+                        }
+                        navFocus_ = -1;
+                        dashboardToolbarFocus_ = -1;
+                        overControl = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!overControl && (navFocus_ >= 0 || dashboardToolbarFocus_ >= 0)) {
+            navFocus_ = -1;
+            dashboardToolbarFocus_ = -1;
+            dirty_ = true;
+        }
         return ev;
     }
     if (screen_ == Screen::Home && !searching_ && !reportOpen_ && !updatePrompt_ && !quitPrompt_) {
-        if (tab_ == Tab::GamePass && y >= 140 && y < kH - 80) {
+        for (int i = 0; i < kNavCount; ++i) {
+            const NavSlot n = homeNavSlot(i);
+            if (x >= n.x && x < n.x + n.w && y >= n.y && y < n.y + n.h) {
+                if (navFocus_ != i) {
+                    navFocus_ = i;
+                    dirty_ = true;
+                }
+                return ev;
+            }
+        }
+        if (navFocus_ >= 0) {
+            navFocus_ = -1;
+            dirty_ = true;
+        }
+    }
+    if (screen_ == Screen::Home && !searching_ && !reportOpen_ && !updatePrompt_ && !quitPrompt_) {
+        if (tab_ == Tab::GamePass && y >= kHomeTileY && y < kH - 80) {
             constexpr int kGridW = kLibraryCols * kCardPitch - kCardGap;
             const int gridLeft = (kW - kGridW) / 2;
             int afterGridOffset = 0;
@@ -276,11 +673,14 @@ UiEvent AppUi::onMouseMove(float x, float y) {
                 } else {
                     int cardY = rowBaseY + 48;
                     int scroll = static_cast<int>(std::lround(rowScroll_[r].value));
-                    int firstCol = std::max(0, scroll / kCardPitch - 1);
+                    const bool rowFoc = focusRow_ == static_cast<int>(r);
+                    int firstCol = std::max(0, scroll / homePitch(static_cast<int>(r)) - 1);
                     for (size_t col = static_cast<size_t>(firstCol); col < row.tiles.size(); ++col) {
-                        int cx = kMargin + static_cast<int>(col) * kCardPitch - scroll;
+                        const bool isFoc = rowFoc && focusCol_[r] == static_cast<int>(col);
+                        int cx = homeTileX(static_cast<int>(r), static_cast<int>(col), focusCol_[r], rowFoc, scroll);
                         if (cx > kW) break;
-                        if (x >= cx && x < cx + kCard && y >= cardY && y < cardY + kCard) {
+                        const int tw = homeTileW(static_cast<int>(r), isFoc), th = homeTileH(static_cast<int>(r), isFoc);
+                        if (x >= cx && x < cx + tw && y >= cardY && y < cardY + th) {
                             if (focusRow_ != static_cast<int>(r) || focusCol_[r] != static_cast<int>(col)) {
                                 focusRow_ = static_cast<int>(r);
                                 focusCol_[r] = static_cast<int>(col);
@@ -383,7 +783,7 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
     mouseCursorVisible_ = true;
     mouseCursorVisibleUntil_ = platform::nowMs() + 3000;
     dirty_ = true;
-    if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
+    if (screen_ == Screen::Streaming || (screen_ == Screen::Splash && !startupAccountChooser_)) {
         return ev;
     }
     if (button == 3) {
@@ -410,6 +810,12 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
         }
         if (screen_ == Screen::Home && quitPrompt_) {
             quitPrompt_ = false;
+            dirty_ = true;
+            return ev;
+        }
+        if ((screen_ == Screen::Home || startupAccountChooser_) && accountManagerOpen_) {
+            if (removeAccountConfirmOpen_) removeAccountConfirmOpen_ = false;
+            else if (!startupAccountChooser_) accountManagerOpen_ = false;
             dirty_ = true;
             return ev;
         }
@@ -471,49 +877,212 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
     }
     if (button != 1) return ev;
 
+    if (reportOpen_) {
+        if (caps_.openUrl && reportHeading_ == "Support PBOX") {
+            ev.action = Action::OpenUrl;
+            ev.url = reportUrl_;
+        } else {
+            reportOpen_ = false;
+        }
+        dirty_ = true;
+        return ev;
+    }
     if (reportOpen_ || countryPickerOpen_ || (screen_ == Screen::Home && (updatePrompt_ || quitPrompt_))) {
         return ev;
     }
 
-    // Check avatar / profile click to open settings
+    if ((screen_ == Screen::Home || startupAccountChooser_) && accountManagerOpen_) {
+        auto inRect = [&](const Rect& r) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; };
+        if (removeAccountConfirmOpen_) {
+            Rect panel{(kW - 1100) / 2, (kH - 430) / 2 - 30, 1100, 430};
+            constexpr int kBtnW = 260, kBtnH = 58, kBtnGap = 40;
+            const int startX = panel.x + (panel.w - (2 * kBtnW + kBtnGap)) / 2;
+            const int buttonY = panel.y + panel.h - 88;
+            Rect removeBtn{startX, buttonY, kBtnW, kBtnH};
+            Rect cancelBtn{startX + kBtnW + kBtnGap, buttonY, kBtnW, kBtnH};
+            if (inRect(removeBtn)) {
+                removeAccountConfirmOpen_ = false;
+                accountManagerOpen_ = false;
+                startupAccountChooser_ = false;
+                ev.action = Action::RemoveAccount;
+                ev.accountId = activeAccountId_;
+            } else if (inRect(cancelBtn) || !inRect(panel)) {
+                removeAccountConfirmOpen_ = false;
+            }
+        } else {
+            const int accountCount = static_cast<int>(accounts_.size());
+            if (startupAccountChooser_) {
+                const int visible = accountPickerVisibleItems(accountCount);
+                for (int i = 0; i < visible; ++i) {
+                    if (inRect(accountPickerTile(i, visible))) {
+                        selectAccountManagerItem(accountManagerScroll_ + i, ev);
+                        break;
+                    }
+                }
+            } else {
+                const Rect panel = accountMenuPanel(accountCount);
+                if (!inRect(panel)) {
+                    accountManagerOpen_ = false;
+                } else if (y >= 25 && y <= 82) {
+                    constexpr int iconW = 64, iconGap = 13;
+                    const int stripW = 6 * iconW + 5 * iconGap;
+                    const int stripX = (panel.w - stripW) / 2;
+                    const int relX = static_cast<int>(x) - stripX;
+                    if (relX >= 0 && relX < stripW) {
+                        const int slot = relX / (iconW + iconGap);
+                        if (slot < 6 && relX % (iconW + iconGap) < iconW && slot != 4) {
+                            accountManagerOpen_ = false;
+                            activateNav(slot, ev);
+                        }
+                    }
+                } else {
+                    const int visible = accountMenuVisibleRows(accountCount);
+                    for (int i = 0; i < visible; ++i) {
+                        if (inRect(accountMenuRow(panel, i))) {
+                            selectAccountManagerItem(accountManagerScroll_ + i, ev);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        dirty_ = true;
+        return ev;
+    }
+
+    if (screen_ == Screen::Home && !searching_ && dashboardPage_ >= 0 && dashboardPage_ < 5) {
+        auto contains = [&](const Rect& r) {
+            return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+        };
+        const Rect back{kHomeContentX + 2, 24, 52, 56};
+        if (contains(back)) {
+            if (dashboardPage_ != 0) {
+                dashboardPage_ = 0;
+                tab_ = Tab::GamePass;
+                rebuildDashboardTiles(false);
+            }
+            dirty_ = true;
+            return ev;
+        }
+        if (contains(dashboardSearchRect())) {
+            activateNav(5, ev);
+            return ev;
+        }
+        if (contains(dashboardSupportRect())) {
+            reportOpen_ = true;
+            reportUrl_ = kDashboardSupportUrl;
+            reportHeading_ = "Support PBOX";
+            reportDetail_ = kDashboardSupportUrl;
+            dirty_ = true;
+            return ev;
+        }
+        if (contains(dashboardControllerRect())) {
+            activateNav(4, ev);
+            return ev;
+        }
+        if (contains(dashboardAccountRect())) {
+            openAccountManager();
+            return ev;
+        }
+        if (contains(homeCollapseRect(sidebarCollapsed_))) {
+            sidebarCollapsed_ = !sidebarCollapsed_;
+            navFocus_ = -1;
+            dirty_ = true;
+            return ev;
+        }
+        for (int i = 0; i < kNavCount; ++i) {
+            const NavSlot slot = homeNavSlot(i, sidebarCollapsed_);
+            if (x >= slot.x && x < slot.x + slot.w && y >= slot.y && y < slot.y + slot.h) {
+                activateNav(i, ev);
+                return ev;
+            }
+        }
+        if (dashboardPage_ <= 1) {
+            for (int i = 0; i < 2; ++i) {
+                if (contains(dashboardTabRect(i))) {
+                    activateNav(i, ev);
+                    return ev;
+                }
+            }
+            for (int i = 0; i < 3; ++i) {
+                if (contains(dashboardFilterRect(i))) {
+                    dashboardFilter_ = i + 1;
+                    dashboardFocus_ = 0;
+                    rebuildDashboardTiles(false);
+                    dirty_ = true;
+                    return ev;
+                }
+            }
+            if (y >= 238 && y < 286 && x >= kW - 360 && x < kW - 24) {
+                librarySort_ = static_cast<LibrarySort>((static_cast<int>(librarySort_) + 1) %
+                                                        static_cast<int>(LibrarySort::Count));
+                rebuildDashboardTiles(true);
+                prefsEvent(ev);
+                dirty_ = true;
+                return ev;
+            }
+        }
+        if (dashboardPage_ < 4 && y >= kDashboardRowsVisibleTop && y < kDashboardBottom && x >= kHomeContentX) {
+            const int scroll = static_cast<int>(std::lround(dashboardScroll_.value));
+            const int firstRow = std::max(0, (scroll - 304) / 304);
+            const int lastRow = std::min((static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols,
+                                         firstRow + 5);
+            for (int row = firstRow; row < lastRow; ++row) {
+                for (int col = 0; col < kLibraryCols; ++col) {
+                    const int index = row * kLibraryCols + col;
+                    if (index >= static_cast<int>(dashboardTiles_.size())) break;
+                    const Rect tile = dashboardTileRect(index, scroll);
+                    if (!contains(tile)) continue;
+                    dashboardFocus_ = index;
+                    openDetails(dashboardTiles_[static_cast<size_t>(index)]);
+                    return ev;
+                }
+            }
+        }
+        return ev;
+    }
+
+    // The player's picture is a shortcut to the profile/account guide; Settings
+    // remains available from its own Home navigation slot.
     if (screen_ == Screen::Home && !searching_) {
-        constexpr int kAvatar = 52;
-        if (x >= kW - kMargin - kAvatar && x <= kW - kMargin && y >= 40 && y <= 100) {
-            screen_ = Screen::Settings;
-            settingsRow_ = 0;
-            settingsFromError_ = false;
-            settingsCountry_ = settings_.loginCountry;
-            dropdownOpen_ = false;
-            filterList_ = -1;
+        if (x >= kHomeContentX && x <= kHomeContentX + kHomeAvatarSize && y >= kHomeAvatarY &&
+            y <= kHomeAvatarY + kHomeAvatarSize) {
+            openAccountManager();
             dirty_ = true;
             return ev;
         }
     }
 
-    // Check top bar tabs
-    if (screen_ == Screen::Home && !searching_ && y >= 45 && y <= 95) {
-        const char* labels[3] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles)};
-        constexpr int kPx = 22, kPad = 26, kGap = 12, kH = 44, kY = 50;
-        int widths[3], total = 0;
-        for (int i = 0; i < 3; ++i) {
-            widths[i] = fonts_.semibold.measure(labels[i], kPx) + 2 * kPad;
-            total += widths[i + 0] + (i ? kGap : 0);
+    // The two compact header controls reuse the established search and
+    // settings routes; the sidebar remains the full controller-navigation path.
+    if (screen_ == Screen::Home && !searching_) {
+        const Rect searchAction = homeTopActionRect(0);
+        const Rect settingsAction = homeTopActionRect(1);
+        const auto contains = [&](const Rect& r) {
+            return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+        };
+        if (contains(searchAction)) {
+            activateNav(3, ev);
+            return ev;
         }
-        int tabX = (kW - total) / 2;
-        for (int i = 0; i < 3; ++i) {
-            if (x >= tabX && x < tabX + widths[i] && y >= kY && y < kY + kH) {
-                tab_ = static_cast<Tab>(i);
-                searching_ = false;
-                dirty_ = true;
-                if (tab_ == Tab::Consoles) ev.action = Action::ConsolesShown;
-                return ev;
-            }
-            tabX += widths[i] + kGap;
+        if (contains(settingsAction)) {
+            activateNav(5, ev);
+            return ev;
+        }
+    }
+
+    // The header's round buttons (AppUi::drawTabs): the three tabs, search, settings.
+    if (screen_ == Screen::Home && !searching_) {
+        for (int i = 0; i < kNavCount; ++i) {
+            const NavSlot n = homeNavSlot(i);
+            if (x < n.x || x >= n.x + n.w || y < n.y || y >= n.y + n.h) continue;
+            activateNav(i, ev);
+            return ev;
         }
     }
 
     if (screen_ == Screen::Home && !searching_) {
-        if (tab_ == Tab::GamePass && y >= 140 && y < kH - 80) {
+        if (tab_ == Tab::GamePass && y >= kHomeTileY && y < kH - 80) {
             constexpr int kGridW = kLibraryCols * kCardPitch - kCardGap;
             const int gridLeft = (kW - kGridW) / 2;
             int afterGridOffset = 0;
@@ -541,11 +1110,14 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                 } else {
                     int cardY = rowBaseY + 48;
                     int scroll = static_cast<int>(std::lround(rowScroll_[r].value));
-                    int firstCol = std::max(0, scroll / kCardPitch - 1);
+                    const bool rowFoc = focusRow_ == static_cast<int>(r);
+                    int firstCol = std::max(0, scroll / homePitch(static_cast<int>(r)) - 1);
                     for (size_t col = static_cast<size_t>(firstCol); col < row.tiles.size(); ++col) {
-                        int cx = kMargin + static_cast<int>(col) * kCardPitch - scroll;
+                        const bool isFoc = rowFoc && focusCol_[r] == static_cast<int>(col);
+                        int cx = homeTileX(static_cast<int>(r), static_cast<int>(col), focusCol_[r], rowFoc, scroll);
                         if (cx > kW) break;
-                        if (x >= cx && x < cx + kCard && y >= cardY && y < cardY + kCard) {
+                        const int tw = homeTileW(static_cast<int>(r), isFoc), th = homeTileH(static_cast<int>(r), isFoc);
+                        if (x >= cx && x < cx + tw && y >= cardY && y < cardY + th) {
                             focusRow_ = static_cast<int>(r);
                             focusCol_[r] = static_cast<int>(col);
                             openDetails(row.tiles[col]);
@@ -618,6 +1190,7 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
         if (g->productId.empty() && g->titleId.empty()) return ev;
         bool isF2P = isFreeGame(*g);
         bool effectivePlayable = isEffectivePlayableLocked(*g);
+        bool canAttemptLaunch = canAttemptLaunchLocked(*g);
         auto inRect = [&](const Rect& r) {
             return r.w > 0 && r.h > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
         };
@@ -630,7 +1203,7 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                 ev.game.freeInStore = true;
                 return ev;
             }
-        } else if (effectivePlayable) {
+        } else if (canAttemptLaunch) {
             Rect play = playRect_.w > 0 ? playRect_ : Rect{kMargin, 620, 300, 76};
             if (inRect(play)) {
                 detailButtonFocus_ = 0;
@@ -687,26 +1260,36 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
             }
             return ev;
         }
+        if (removeAccountConfirmOpen_) {
+            Rect panel{(kW - 1100) / 2, (kH - 430) / 2 - 30, 1100, 430};
+            constexpr int kBtnW = 260, kBtnH = 58, kBtnGap = 40;
+            const int btnStartX = panel.x + (panel.w - (2 * kBtnW + kBtnGap)) / 2;
+            const int btnY = panel.y + panel.h - 88;
+            Rect removeBtn{btnStartX, btnY, kBtnW, kBtnH};
+            Rect cancelBtn{btnStartX + kBtnW + kBtnGap, btnY, kBtnW, kBtnH};
+            auto inRect = [&](const Rect& r) { return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; };
+            if (inRect(removeBtn)) {
+                removeAccountConfirmOpen_ = false;
+                ev.action = Action::RemoveAccount;
+                ev.accountId = activeAccountId_;
+            } else if (inRect(cancelBtn) || !inRect(panel)) {
+                removeAccountConfirmOpen_ = false;
+            }
+            dirty_ = true;
+            return ev;
+        }
         if (tester_ != Tester::None || pickerOpen_) {
             return ev;
         }
         if (dropdownOpen_) {
             auto options = settingOptions(settingsRow_);
-            constexpr int kItemH = 62, kVisible = 8, kListW = 640;
+            constexpr int kItemH = 62, kVisible = 8;
             int n = static_cast<int>(options.size());
             int visible = std::min(n, kVisible);
-            constexpr int kRowW = 1140, kRowH = 30, kGap = 2, kGroupGap = 4;
-            Rect panel{kMargin + kRowW - kListW, 184, kListW, visible * kItemH + 16};
-            int curY = 184;
-            for (const auto& [i, groupStart] : visibleSettingsRows(caps_)) {
-                if (groupStart) curY += kGroupGap;
-                if (i == settingsRow_) {
-                    panel.y = curY + kRowH + 8;
-                    break;
-                }
-                curY += kRowH + kGap;
-            }
-            if (panel.y + panel.h > kH - 100) panel.y = std::max(120, kH - 100 - panel.h);
+            const auto rows = settingsCategoryRows(settingsCategoryForRow(settingsRow_), caps_);
+            const int position = posOf(rows, settingsRow_);
+            const Rect anchor = settingsCardRect(position, settingsGridScrollRow_);
+            Rect panel = settingsDropdownPanel(anchor, visible);
 
             if (x >= panel.x && x < panel.x + panel.w && y >= panel.y && y < panel.y + panel.h) {
                 for (int k = 0; k < visible; ++k) {
@@ -714,12 +1297,26 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                     Rect item{panel.x + 8, panel.y + 8 + k * kItemH, panel.w - 16, kItemH};
                     if (x >= item.x && x < item.x + item.w && y >= item.y && y < item.y + item.h && i < n) {
                         int before = settingSelected(settingsRow_);
-                        applySetting(settingsRow_, i);
                         dropdownOpen_ = false;
                         dirty_ = true;
+                        if (settingsRow_ == 26) {
+                            if (i < accounts_.size()) {
+                                if (accounts_[i].id != activeAccountId_) {
+                                    ev.action = Action::SwitchAccount;
+                                    ev.accountId = accounts_[i].id;
+                                }
+                            } else if (i == accounts_.size()) {
+                                ev.action = Action::AddAccount;
+                            } else {
+                                removeAccountConfirmOpen_ = true;
+                                removeAccountFocus_ = 1;
+                            }
+                        } else {
+                            applySetting(settingsRow_, i);
+                        }
                         if (settingsRow_ == 6 && i == 1) {
                             openColourPicker(before);
-                        } else if (settingsRow_ != 8) {
+                        } else if (settingsRow_ != 8 && settingsRow_ != 26) {
                             ev.action = Action::SettingsChanged;
                             ev.settings = settings_;
                         }
@@ -732,12 +1329,26 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                 return ev;
             }
         }
-        constexpr int kRowW = 1140, kRowH = 30, kGap = 2, kGroupGap = 4;
-        int curY = 184;
-        for (const auto& [i, groupStart] : visibleSettingsRows(caps_)) {
-            if (groupStart) curY += kGroupGap;
-            if (x >= kMargin && x < kMargin + kRowW && y >= curY && y < curY + kRowH) {
+        for (int category = 0; category < kSettingsCategoryCount; ++category) {
+            const Rect categoryRect = settingsCategoryRect(category);
+            if (x >= categoryRect.x && x < categoryRect.x + categoryRect.w &&
+                y >= categoryRect.y && y < categoryRect.y + categoryRect.h) {
+                const auto categoryItems = settingsCategoryRows(category, caps_);
+                if (!categoryItems.empty()) {
+                    settingsRow_ = categoryItems.front().row;
+                    settingsSidebarFocus_ = false;
+                    settingsGridScrollRow_ = 0;
+                }
+                return ev;
+            }
+        }
+        const auto categoryItems = settingsCategoryRows(settingsCategoryForRow(settingsRow_), caps_);
+        for (size_t position = 0; position < categoryItems.size(); ++position) {
+            const int i = categoryItems[position].row;
+            const Rect card = settingsCardRect(static_cast<int>(position), settingsGridScrollRow_);
+            if (x >= card.x && x < card.x + card.w && y >= card.y && y < card.y + card.h) {
                 settingsRow_ = i;
+                settingsSidebarFocus_ = false;
                 if (i == 14) {
                     openPadTester();
                     return ev;
@@ -768,12 +1379,27 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                     removeTrophiesFocus_ = 1;
                     dirty_ = true;
                     return ev;
+                } else if (i == 26) {
+                    dropdownOpen_ = true;
+                    dropdownIndex_ = settingSelected(i);
+                    dropdownTop_ = std::max(0, dropdownIndex_ - 4);
+                    dirty_ = true;
+                    return ev;
                 } else if (i == 19) {
                     openTester(Tester::Donation);
                     return ev;
                 } else if (i == 7) {
                     if (!caps_.selfUpdate) {
-                        if (caps_.openUrl) {
+                        if (!updateAvailable_.empty() && !updateChecking_) {
+                            // Open the update window again (what is new, the QR code).
+                            screen_ = Screen::Home;
+                            updatePrompt_ = true;
+                            updateManual_ = true;
+                            showingUpdateNotes_ = false;
+                            updateNotesScroll_ = 0;
+                            formatUpdateNotes();
+                            dirty_ = true;
+                        } else if (caps_.openUrl) {
                             ev.action = Action::OpenUrl;
                             ev.url = kReleasesPage;
                         }
@@ -815,7 +1441,6 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                     return ev;
                 }
             }
-            curY += kRowH + kGap;
         }
     }
     return ev;
@@ -827,11 +1452,25 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
     mouseCursorVisible_ = true;
     mouseCursorVisibleUntil_ = platform::nowMs() + 3000;
     dirty_ = true;
-    if (screen_ == Screen::Streaming || screen_ == Screen::Splash) {
+    if (screen_ == Screen::Streaming || (screen_ == Screen::Splash && !startupAccountChooser_)) {
+        return ev;
+    }
+    if (startupAccountChooser_ && accountManagerOpen_) {
+        if (dy != 0.0f) focusAccountManagerItem(accountManagerFocus_ + (dy > 0.0f ? 1 : -1));
         return ev;
     }
     if (screen_ == Screen::Home && updatePrompt_ && showingUpdateNotes_) {
         updateNotesScroll_ = std::clamp(updateNotesScroll_ - static_cast<int>(dy * 2), 0, updateNotesMaxScroll_);
+        dirty_ = true;
+        return ev;
+    }
+    if (screen_ == Screen::Home && !searching_ && dashboardPage_ >= 0 && dashboardPage_ < 4 &&
+        !updatePrompt_ && !quitPrompt_ && !reportOpen_ && dy != 0.0f) {
+        const int totalRows = (static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols;
+        const int maxScroll = std::max(0, totalRows * 304 - (kH - 298 - 88));
+        dashboardScroll_.target = std::clamp(dashboardScroll_.target - dy * 140.0f, 0.0f,
+                                             static_cast<float>(maxScroll));
+        animating_ = true;
         dirty_ = true;
         return ev;
     }
@@ -844,6 +1483,9 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
             dirty_ = true;
         } else if (tab_ == Tab::GamePass) {
             if (!rows_.empty()) {
+                if (focusCol_.size() != rows_.size()) focusCol_.resize(rows_.size(), 0);
+                if (rowScroll_.size() != rows_.size()) rowScroll_.resize(rows_.size());
+                focusRow_ = std::clamp(focusRow_, 0, static_cast<int>(rows_.size()) - 1);
                 const GameRow& curRow = rows_[static_cast<size_t>(focusRow_)];
                 if (curRow.isGrid) {
                     int totalRows = (static_cast<int>(curRow.tiles.size()) + kLibraryCols - 1) / kLibraryCols;
@@ -871,7 +1513,7 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
                             dirty_ = true;
                         }
                     } else if (dx != 0.0f) {
-                        float maxScroll = std::max(0.0f, static_cast<float>(static_cast<int>(curRow.tiles.size()) * kCardPitch - (kW - kMargin)));
+                        float maxScroll = std::max(0.0f, static_cast<float>(static_cast<int>(curRow.tiles.size()) * homePitch(focusRow_) - (kW - kHomeContentX)));
                         rowScroll_[static_cast<size_t>(focusRow_)].target =
                             std::clamp(rowScroll_[static_cast<size_t>(focusRow_)].target - dx * 160.0f, 0.0f, maxScroll);
                         animating_ = true;
@@ -880,6 +1522,22 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
                 }
             }
         }
+    } else if (screen_ == Screen::Settings && dy != 0.0f && !dropdownOpen_ && tester_ == Tester::None && !pickerOpen_) {
+        const auto rows = settingsCategoryRows(settingsCategoryForRow(settingsRow_), caps_);
+        const int totalRows = (static_cast<int>(rows.size()) + 1) / 2;
+        const int maxScroll = std::max(0, totalRows - kSettingsGridVisibleRows);
+        const int delta = dy > 0.0f ? -1 : 1;
+        const int nextScroll = std::clamp(settingsGridScrollRow_ + delta, 0, maxScroll);
+        if (nextScroll != settingsGridScrollRow_ && !rows.empty()) {
+            settingsGridScrollRow_ = nextScroll;
+            const int pos = posOf(rows, settingsRow_);
+            if (pos / 2 < settingsGridScrollRow_)
+                settingsRow_ = rows[static_cast<size_t>(settingsGridScrollRow_ * 2)].row;
+            else if (pos / 2 >= settingsGridScrollRow_ + kSettingsGridVisibleRows)
+                settingsRow_ = rows[static_cast<size_t>(std::min(settingsGridScrollRow_ * 2, static_cast<int>(rows.size()) - 1))].row;
+            settingsSidebarFocus_ = false;
+        }
+        dirty_ = true;
     } else if (screen_ == Screen::Details && achievementsOpen_) {
         achScroll_ = std::max(0, achScroll_ - static_cast<int>(dy * 3));
         dirty_ = true;
@@ -891,6 +1549,7 @@ UiEvent AppUi::handle(const NavInput& in) {
     std::lock_guard<std::mutex> lock(mutex_);
     UiEvent ev;
     if (screen_ == Screen::Splash) {
+        if (startupAccountChooser_ && accountManagerOpen_) handleHome(in, ev);
         return ev;
     }
     if (reportOpen_) {  // the report's QR code: Circle (or Cross) closes it
@@ -901,6 +1560,25 @@ UiEvent AppUi::handle(const NavInput& in) {
         } else if (in.back || in.accept) {
             reportOpen_ = false, dirty_ = true;
         }
+        return ev;
+    }
+    if (screen_ == Screen::Home && updatePrompt_ && updateManual_) {
+        // The manual update window: up / down scroll the notes, Circle or Cross closes it.
+        if (in.up) {
+            if (updateNotesScroll_ > 0) --updateNotesScroll_;
+        } else if (in.down) {
+            if (updateNotesScroll_ < updateNotesMaxScroll_) ++updateNotesScroll_;
+        } else if (in.l1 || in.l2) {
+            updateNotesScroll_ = std::max(0, updateNotesScroll_ - 5);
+        } else if (in.r1 || in.r2) {
+            updateNotesScroll_ = std::min(updateNotesMaxScroll_, updateNotesScroll_ + 5);
+        } else if (in.scrollRows != 0) {
+            updateNotesScroll_ = std::clamp(updateNotesScroll_ + in.scrollRows, 0, updateNotesMaxScroll_);
+        } else if (in.back || in.accept || in.square) {
+            ev.action = Action::UpdateLater;
+            updatePrompt_ = false;
+        }
+        dirty_ = true;
         return ev;
     }
     if (screen_ == Screen::Home && updatePrompt_) {
@@ -1057,6 +1735,23 @@ UiEvent AppUi::handle(const NavInput& in) {
                 }
                 break;
             }
+            if (removeAccountConfirmOpen_) {
+                if (in.left || in.right) {
+                    removeAccountFocus_ ^= 1;
+                    dirty_ = true;
+                } else if (in.back) {
+                    removeAccountConfirmOpen_ = false;
+                    dirty_ = true;
+                } else if (in.accept) {
+                    removeAccountConfirmOpen_ = false;
+                    dirty_ = true;
+                    if (removeAccountFocus_ == 0) {
+                        ev.action = Action::RemoveAccount;
+                        ev.accountId = activeAccountId_;
+                    }
+                }
+                break;
+            }
             if (pickerOpen_) {
                 handleColourPicker(in);
                 if (!pickerOpen_ && in.accept) {
@@ -1101,7 +1796,12 @@ UiEvent AppUi::handle(const NavInput& in) {
                 break;
             }
             if (tester_ == Tester::Donation) {
-                if (in.back || in.accept) {
+                if (in.accept && caps_.openUrl) {
+                    // On desktop, Cross opens the support link without closing
+                    // the QR panel. PS4 has no browser, so leave it open to scan.
+                    ev.action = Action::OpenUrl;
+                    ev.url = kSupportUrl;
+                } else if (in.back) {
                     tester_ = Tester::None;
                     dirty_ = true;
                 }
@@ -1121,59 +1821,104 @@ UiEvent AppUi::handle(const NavInput& in) {
                 if (in.down && dropdownIndex_ + 1 < n) ++dropdownIndex_;
                 if (in.up && dropdownIndex_ > 0) --dropdownIndex_;
                 int before = settingSelected(settingsRow_);
-                if (in.accept) applySetting(settingsRow_, dropdownIndex_);
+                if (in.accept && settingsRow_ != 26 && settingsRow_ != 28) applySetting(settingsRow_, dropdownIndex_);
                 if (in.accept || in.back) dropdownOpen_ = false;
-                if (in.accept && settingsRow_ == 6 && dropdownIndex_ == 1) {
+                if (in.accept && settingsRow_ == 28) {
+                    ev.action = Action::ManagePin;
+                    ev.accountId = dropdownIndex_ == 1 ? "remove" : "set";
+                } else if (in.accept && settingsRow_ == 26) {
+                    if (dropdownIndex_ < accounts_.size()) {
+                        if (accounts_[static_cast<size_t>(dropdownIndex_)].id != activeAccountId_) {
+                            ev.action = Action::SwitchAccount;
+                            ev.accountId = accounts_[static_cast<size_t>(dropdownIndex_)].id;
+                        }
+                    } else if (dropdownIndex_ == accounts_.size()) {
+                        ev.action = Action::AddAccount;
+                    } else {
+                        removeAccountConfirmOpen_ = true;
+                        removeAccountFocus_ = 1;
+                    }
+                } else if (in.accept && settingsRow_ == 6 && dropdownIndex_ == 1) {
                     openColourPicker(before);
-                } else if (in.accept && settingsRow_ != 8) {
+                } else if (in.accept && settingsRow_ != 8 && settingsRow_ != 26) {
                     ev.action = Action::SettingsChanged;
                     ev.settings = settings_;
                 }
                 dirty_ = true;
                 break;
             }
-            if (auto rows = visibleSettingsRows(caps_); true) {  // the rows on screen, in their order
-                int pos = posOf(rows, settingsRow_);
-                if (in.down && pos + 1 < static_cast<int>(rows.size())) {
-                    settingsRow_ = rows[static_cast<size_t>(pos + 1)].row;
-                    resetSettingsHoldStart_ = 0;
-                    dirty_ = true;
-                } else if (in.up && pos > 0) {
-                    settingsRow_ = rows[static_cast<size_t>(pos - 1)].row;
+            {
+            bool settingsNavigationOnly = false;
+            if (settingsSidebarFocus_) {
+                settingsNavigationOnly = true;
+                if (in.up || in.down) {
+                    const int direction = in.down ? 1 : -1;
+                    int category = settingsCategoryForRow(settingsRow_);
+                    for (int step = 0; step < kSettingsCategoryCount; ++step) {
+                        category = (category + direction + kSettingsCategoryCount) % kSettingsCategoryCount;
+                        const auto items = settingsCategoryRows(category, caps_);
+                        if (!items.empty()) {
+                            settingsRow_ = items.front().row;
+                            settingsGridScrollRow_ = 0;
+                            break;
+                        }
+                    }
                     resetSettingsHoldStart_ = 0;
                     dirty_ = true;
                 }
-            }
-            if (settingsRow_ == 23) {
-                if (in.acceptHeld) {
-                    if (!resetSettingsHoldStart_) resetSettingsHoldStart_ = in.nowMs ? in.nowMs : 1;
-                    if (in.nowMs - resetSettingsHoldStart_ >= 5000) {
-                        ev.action = Action::ResetSettings;
-                        resetSettingsHoldStart_ = 0;
-                    }
-                    animating_ = true;
-                    dirty_ = true;
-                } else if (resetSettingsHoldStart_) {
-                    resetSettingsHoldStart_ = 0;
+                if (in.right || in.accept) {
+                    settingsSidebarFocus_ = false;
                     dirty_ = true;
                 }
             } else {
-                resetSettingsHoldStart_ = 0;
-            }
-            if (in.right && settingsRow_ != 23 && settingsRow_ != 25) {
-                changeSetting(+1);
-                if (settingsRow_ != 8) {
-                    ev.action = Action::SettingsChanged;
-                    ev.settings = settings_;
+                const auto rows = settingsCategoryRows(settingsCategoryForRow(settingsRow_), caps_);
+                const int pos = posOf(rows, settingsRow_);
+                int next = pos;
+                if (in.down) {
+                    if (pos + 2 < static_cast<int>(rows.size())) next = pos + 2;
+                    else if (pos + 1 < static_cast<int>(rows.size())) next = pos + 1;
+                } else if (in.up && pos >= 2) {
+                    next = pos - 2;
+                }
+                if (in.left) {
+                    if (pos % 2 == 0) settingsSidebarFocus_ = true;
+                    else next = pos - 1;
+                } else if (in.right && pos % 2 == 0 && pos + 1 < static_cast<int>(rows.size())) {
+                    next = pos + 1;
+                }
+                if (next != pos && next >= 0 && next < static_cast<int>(rows.size())) {
+                    settingsRow_ = rows[static_cast<size_t>(next)].row;
+                    const int focusGridRow = next / 2;
+                    if (focusGridRow < settingsGridScrollRow_) settingsGridScrollRow_ = focusGridRow;
+                    if (focusGridRow >= settingsGridScrollRow_ + kSettingsGridVisibleRows)
+                        settingsGridScrollRow_ = focusGridRow - kSettingsGridVisibleRows + 1;
+                    resetSettingsHoldStart_ = 0;
+                    dirty_ = true;
+                }
+                if (in.left || in.right || in.up || in.down) {
+                    dirty_ = true;
+                    settingsNavigationOnly = true;
                 }
             }
-            if (in.left && settingsRow_ != 23 && settingsRow_ != 25) {
-                changeSetting(-1);
-                if (settingsRow_ != 8) {
-                    ev.action = Action::SettingsChanged;
-                    ev.settings = settings_;
+            if (!settingsNavigationOnly) {
+                if (settingsRow_ == 23) {
+                    if (in.acceptHeld) {
+                        if (!resetSettingsHoldStart_) resetSettingsHoldStart_ = in.nowMs ? in.nowMs : 1;
+                        if (in.nowMs - resetSettingsHoldStart_ >= 5000) {
+                            ev.action = Action::ResetSettings;
+                            resetSettingsHoldStart_ = 0;
+                        }
+                        animating_ = true;
+                        dirty_ = true;
+                    } else if (resetSettingsHoldStart_) {
+                        resetSettingsHoldStart_ = 0;
+                        dirty_ = true;
+                    }
+                } else {
+                    resetSettingsHoldStart_ = 0;
                 }
             }
+            if (!settingsNavigationOnly) {
             if (in.square && settingsRow_ == 16) {
                 ev.action = Action::TestQueueAlert;
             }
@@ -1222,7 +1967,16 @@ UiEvent AppUi::handle(const NavInput& in) {
                 // first). Where the app doesn't install it, the release's
                 // page opens in the browser instead.
                 if (!caps_.selfUpdate) {
-                    if (caps_.openUrl) {
+                    if (!updateAvailable_.empty() && !updateChecking_) {
+                        // Open the update window again (what is new, the QR code).
+                        screen_ = Screen::Home;
+                        updatePrompt_ = true;
+                        updateManual_ = true;
+                        showingUpdateNotes_ = false;
+                        updateNotesScroll_ = 0;
+                        formatUpdateNotes();
+                        dirty_ = true;
+                    } else if (caps_.openUrl) {
                         ev.action = Action::OpenUrl;
                         ev.url = kReleasesPage;
                     }
@@ -1239,6 +1993,11 @@ UiEvent AppUi::handle(const NavInput& in) {
                     ev.settings = settings_;
                     dirty_ = true;
                 }
+            } else if (in.accept && settingsRow_ == 28) {
+                dropdownOpen_ = true;
+                dropdownIndex_ = 0;
+                dropdownTop_ = 0;
+                dirty_ = true;
             } else if (in.accept && settingsRow_ == 23) {
                 // Handled via hold
             } else if (in.accept) {
@@ -1246,6 +2005,8 @@ UiEvent AppUi::handle(const NavInput& in) {
                 dropdownIndex_ = settingSelected(settingsRow_);
                 dropdownTop_ = 0;
                 dirty_ = true;
+            }
+            }
             }
             if (in.back || in.options) {
                 resetSettingsHoldStart_ = 0;
@@ -1291,6 +2052,7 @@ UiEvent AppUi::handle(const NavInput& in) {
             {
                 bool isF2P = isFreeGame(detail_);
                 bool effectivePlayable = isEffectivePlayableLocked(detail_);
+                bool canAttemptLaunch = canAttemptLaunchLocked(detail_);
                 bool hasAchievements = effectivePlayable && !detail_.xboxTitleId.empty();
                 if (!hasAchievements && detailButtonFocus_ == 1) {
                     detailButtonFocus_ = 0;
@@ -1309,7 +2071,7 @@ UiEvent AppUi::handle(const NavInput& in) {
                         ev.action = Action::ClaimFreeGame;
                         ev.game = detail_;
                         ev.game.freeInStore = true;
-                    } else if (effectivePlayable) {
+                    } else if (canAttemptLaunch) {
                         ev.action = Action::Play;
                         ev.game = detail_;
                     }
@@ -1362,6 +2124,8 @@ UiEvent AppUi::handle(const NavInput& in) {
             } else if (regionRefused_ && in.options) {  // Settings, on the sign-in country
                 screen_ = Screen::Settings;
                 settingsRow_ = 8;
+                settingsSidebarFocus_ = false;
+                settingsGridScrollRow_ = 0;
                 settingsFromError_ = true;
                 settingsCountry_ = settings_.loginCountry;
                 dropdownOpen_ = false;

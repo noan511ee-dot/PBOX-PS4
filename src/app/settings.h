@@ -109,6 +109,7 @@ struct Settings {
     // Voice chat & Audio routing
     bool micEnabled = true;
     bool highRefresh = false;  // 119.88 Hz output (VRR where the console turns it on) while streaming
+    int performanceMode = 0;   // 0 manual, 1 performance, 2 quality; PS4-compatible tiers only
     int maxBitrateMbps = 0;    // the stream's bitrate cap: 0 automatic (the tier's), else 50, 45, 40, 35, 30, 25, 20, 15, 10 or 5
     int gameVolume = 100;      // percent: 25, 50, 75, 100 or 150
     input::KeyMap keyMap = input::defaultKeyMap();  // the keys when the keyboard is a player's controller
@@ -127,6 +128,10 @@ struct Settings {
     bool queueReadyAlert = true; // Queue-ready chime and rumble alert
     bool previewFeatures = true; // xCloud preview client identification & ad-supported F2P streaming
     bool syncTrophies = false;   // Xbox achievement to PlayStation trophy conversion
+    bool sharePresence = false;  // optional, temporary PBOX active-session count; off by default
+    bool startupAnimationEnabled = true; // play the startup animation before the menus
+    int startupAnimation = 0;     // 0 PBOX, 1 Xbox 360, 2 Xbox One, 3 Xbox One X
+    bool startupSound = true;    // play the selected intro's bundled sound
     bool usbControllers = true;  // in-app USB controllers driver (OneFamily)
     std::map<std::string, uint64_t> titlePlaytime; // accumulated playtime in seconds (productId or titleId -> seconds)
 

@@ -150,6 +150,9 @@ void RtcpReporter::report(uint64_t now, const rtc::message_callback& send) {
             est = std::max<uint32_t>(kMinBitrate, static_cast<uint32_t>(rate * (1.0 - 0.5 * loss)));
         else if (loss < 0.02)
             est = std::min<uint32_t>(maxBitrate_, std::max<uint32_t>(est, kMinBitrate) + maxBitrate_ / 10);
+        // The high-loss branch's safety floor must not override the user's
+        // configured ceiling (for example, a 5 Mbps cap below kMinBitrate).
+        est = std::min(est, maxBitrate_);
         estimate_ = est;
 
         uint8_t exp = 0;

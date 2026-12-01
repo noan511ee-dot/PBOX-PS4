@@ -87,6 +87,8 @@ public:
     // Blocking: negotiates, connects and completes the channel handshakes.
     bool start(std::string& err);
     bool isOpen() const;
+    // True while ICE is in its bounded disconnected/recovery grace period.
+    bool isIceRecovering() const;
 
     void sendGamepad(const GamepadFrame& frame);
     // Voice chat: sends an encoded Opus frame to the stream server (RTP @ 48 kHz).

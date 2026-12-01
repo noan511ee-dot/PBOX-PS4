@@ -65,10 +65,15 @@ bool AudioEncoder::init(int bitrate, int frameMs) {
         return false;
     }
 
-    constexpr int kSubframeSize = 120;  // Native Opus encoder frame_size is 120 (2.5 ms)
+    // The native Opus encoder takes frames of exactly ctx_->frame_size samples:
+    // 120 (2.5 ms) when its lookahead is short, up to a whole 20 ms block (960)
+    // as FFmpeg 8 gives for opus_delay = 20. A fixed 120 made every send fail
+    // there ("Invalid argument") and the microphone went silent in the game.
+    subframe_ = ctx_->frame_size > 0 ? static_cast<size_t>(ctx_->frame_size) : 120;
+    if (subframe_ > frameSamples_ || frameSamples_ % subframe_ != 0) subframe_ = 120;
     frame_ = av_frame_alloc();
     if (!frame_) return false;
-    frame_->nb_samples = kSubframeSize;
+    frame_->nb_samples = static_cast<int>(subframe_);
     frame_->format = ctx_->sample_fmt;
     frame_->sample_rate = ctx_->sample_rate;
     av_channel_layout_copy(&frame_->ch_layout, &ctx_->ch_layout);
@@ -90,22 +95,22 @@ bool AudioEncoder::init(int bitrate, int frameMs) {
 bool AudioEncoder::encode(const int16_t* pcm, size_t samples, std::vector<uint8_t>& out) {
     if (!ctx_ || !frame_ || !packet_ || !pcm || samples < frameSamples_) return false;
 
-    constexpr int kSubframeSize = 120;
     constexpr float kInv32768 = 1.0f / 32768.0f;
     bool gotPacket = false;
 
-    // Feed 8 subframes of 120 samples (8 * 120 = 960 samples = 20 ms)
+    // Feed the frame in encoder-sized pieces (e.g. 8 x 120 or 1 x 960 samples = 20 ms)
+    const size_t kSubframeSize = subframe_;
     for (size_t offset = 0; offset < frameSamples_; offset += kSubframeSize) {
         int rc = av_frame_make_writable(frame_);
         if (rc < 0) return false;
 
         float* dst = reinterpret_cast<float*>(frame_->data[0]);
-        for (int i = 0; i < kSubframeSize; ++i) {
+        for (size_t i = 0; i < kSubframeSize; ++i) {
             dst[i] = static_cast<float>(pcm[offset + i]) * kInv32768;
         }
 
         frame_->pts = pts_;
-        pts_ += kSubframeSize;
+        pts_ += static_cast<int64_t>(kSubframeSize);
 
         rc = avcodec_send_frame(ctx_, frame_);
         if (rc < 0) {

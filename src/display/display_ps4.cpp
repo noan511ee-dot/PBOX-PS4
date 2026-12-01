@@ -107,13 +107,15 @@ public:
 
     RowPool() {
         for (int i = 0; i < kNumWorkers; ++i) {
-            platform::startThread(workers_[i], [this, i]() {
+            started_[i] = platform::startThread(workers_[i], [this, i]() {
                 const char* tname = (i == 0) ? "ps4_disp_1" : "ps4_disp_2";
                 platform::setThreadAffinity(platform::ThreadRole::Worker, tname);
                 workerLoop(i);
             }, 512u << 10);
         }
     }
+
+    bool ready() const { return std::all_of(started_.begin(), started_.end(), [](bool started) { return started; }); }
 
     ~RowPool() {
         {
@@ -179,6 +181,7 @@ private:
     }
 
     std::array<platform::Thread, kNumWorkers> workers_;
+    std::array<bool, kNumWorkers> started_{};
     std::mutex runMutex_;
     std::mutex mutex_;
     std::condition_variable cvWork_;
@@ -613,6 +616,13 @@ bool init(bool /*preferGpu*/) {
     }
 
     g_rowPool = std::make_unique<RowPool>();
+    if (!g_rowPool->ready()) {
+        // A partial pool would wait forever for the worker that failed to
+        // start. Destroy the successful worker(s) and use the existing full-
+        // frame synchronous paths instead.
+        XC_LOGW("display: could not start both row workers; using synchronous rendering");
+        g_rowPool.reset();
+    }
 
     // Submit initial cleared buffer 0 and notify GnmDriver
     int64_t initMarker = ++g_flipMarker;
@@ -658,7 +668,9 @@ void present() {
     int64_t marker = ++g_flipMarker;
     uint64_t subProcUs = sceKernelGetProcessTime();
     uint64_t subUs = platform::nowUs();
-    const int flipMode = ORBIS_VIDEO_OUT_FLIP_VSYNC;
+    // Keep menu rendering tear-free, but submit cloud video at H-sync to
+    // avoid waiting for the next vertical blank and adding a frame of latency.
+    const int flipMode = g_videoFlip ? ORBIS_VIDEO_OUT_FLIP_HSYNC : ORBIS_VIDEO_OUT_FLIP_VSYNC;
     int rc = sceVideoOutSubmitFlip(g_videoHandle, g_currentBuffer, flipMode, marker);
     if (rc != 0) {
         XC_LOGW("display: submit flip: 0x%08x", static_cast<unsigned>(rc));

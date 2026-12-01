@@ -53,6 +53,17 @@ public:
     uint64_t lossWaitMs() const;
     uint64_t renackMs() const;
 
+    // Callable from any thread (e.g. a session-level stall watchdog on the
+    // thread that calls StreamSession::tick(), which is not libdatachannel's
+    // thread). Only raises a flag; incoming() consumes it at the very top of
+    // its next call, on libdatachannel's thread, where it is safe to touch
+    // the ring/map state below and where the real rtc::message_callback for
+    // an RTCP PLI is actually available. Use when the video has visibly
+    // stalled (or never started) even though nothing here detected an RTP
+    // hole, which happens when packets stop arriving altogether rather than
+    // arriving with gaps -- the one case the rest of this class cannot see.
+    void requestResync() { forceResync_.store(true, std::memory_order_relaxed); }
+
 private:
     static constexpr size_t kMaxPayload = 1536;  // a larger payload is treated as lost (accept())
     struct PacketSlot {
@@ -114,10 +125,16 @@ private:
     uint32_t mediaSsrc_ = 0;
     uint64_t lastKeyframeRequestMs_ = 0;
     uint64_t oversized_ = 0;  // payloads too large for a slot, dropped
+    std::atomic<bool> forceResync_{false};  // set from any thread; consumed in incoming()
     int simulatedLoss_ = 0;
     uint32_t lossState_ = 12345;
     std::map<uint16_t, std::vector<uint8_t>> held_;                     // simulated loss
     std::vector<std::pair<uint64_t, std::vector<uint8_t>>> redeliver_;  // (due, packet)
+    // Reused across drain()/resync() calls (assemble() only clear()s it) so
+    // the per-frame access unit at 60 fps doesn't churn the allocator on the
+    // libdatachannel callback thread; capacity settles at the largest frame
+    // seen and is never freed until the receiver itself is destroyed.
+    std::vector<uint8_t> frameBuf_;
 };
 
 }  // namespace xc::stream

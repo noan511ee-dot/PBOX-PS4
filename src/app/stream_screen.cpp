@@ -55,7 +55,7 @@ platform::KeyboardKind keyboardKind(int inputScope) {
 // Opens the keyboard for the game's next text request and sends back what
 // was typed. `player` null: the stream is gone, a keyboard still up is
 // closed by the player and its text dropped.
-void updateTextInput(app::StreamPlayer* player) {
+void updateTextInput(app::StreamPlayer* player, bool manualKeyboardBusy) {
     if (!g_keyboardFor.empty()) {
         std::string text;
         platform::KeyboardStatus st = platform::pollSystemKeyboard(text);
@@ -67,7 +67,7 @@ void updateTextInput(app::StreamPlayer* player) {
         return;
     }
     stream::TextInputRequest req;
-    if (!player || !player->takeTextInput(req)) return;
+    if (!player || manualKeyboardBusy || !player->takeTextInput(req)) return;
     std::string title = req.title.empty() ? req.description : req.title;
     size_t max = req.maxLength > 0 ? static_cast<size_t>(req.maxLength) : 256;
     if (platform::openSystemKeyboard(title, req.defaultText, max, keyboardKind(req.inputScope))) {
@@ -97,6 +97,92 @@ void StreamScreen::setMouseCaptured_(bool captured) {
     input::kbmSetCaptured(captured);
 }
 
+bool StreamScreen::manualKeyboardBusy_() const {
+    return manualKeyboardOpen_ || manualKeyStrokeIndex_ < manualKeyStrokes_.size();
+}
+
+void StreamScreen::openManualKeyboard_(StreamPlayer* player) {
+    if (!player || !player->running() || !g_keyboardFor.empty() || manualKeyboardBusy_()) return;
+    if (player->hasPendingTextInput()) {
+        platform::notify(ui::tr(ui::Str::KeyboardRequestPending), "game text request pending");
+        return;
+    }
+    if (!platform::openSystemKeyboard(ui::tr(ui::Str::MenuKeyboard), std::string(), 256,
+                                     platform::KeyboardKind::Text)) {
+        platform::notify(ui::tr(ui::Str::KeyboardUnavailable), "manual keyboard open failed");
+        return;
+    }
+    XC_LOGI("keyboard: manual OSK opened; accepted ASCII will be sent as key events");
+    manualKeyboardOpen_ = true;
+    manualKeyStrokes_.clear();
+    manualKeyStrokeIndex_ = 0;
+    manualKeyNextAtMs_ = 0;
+}
+
+void StreamScreen::pollManualKeyboard_(StreamPlayer* player) {
+    if (!manualKeyboardOpen_) return;
+    std::string text;
+    const platform::KeyboardStatus status = platform::pollSystemKeyboard(text);
+    if (status == platform::KeyboardStatus::Open) return;
+    manualKeyboardOpen_ = false;
+    if (status != platform::KeyboardStatus::Accepted || !player || !player->running()) return;
+
+    // A game request can arrive while the standalone OSK is visible. Prefer
+    // that transaction's own OSK over typing manual text into an unknown field.
+    if (!g_keyboardFor.empty() || player->hasPendingTextInput()) {
+        platform::notify(ui::tr(ui::Str::KeyboardRequestPending), "game text request pending");
+        return;
+    }
+
+    std::vector<std::vector<input::KeyEvent>> strokes;
+    if (!input::asciiTextToKeyStrokes(text, strokes)) {
+        platform::notify(ui::tr(ui::Str::KeyboardAsciiOnly), "manual keyboard rejected non-ASCII text");
+        return;
+    }
+    XC_LOGI("keyboard: manual OSK input mapped to key events");
+    manualKeyStrokes_ = std::move(strokes);
+    manualKeyStrokeIndex_ = 0;
+    manualKeyNextAtMs_ = platform::nowMs();
+}
+
+void StreamScreen::pumpManualKeyboard_(StreamPlayer* player) {
+    if (manualKeyboardOpen_ || menu_.isOpen()) return;
+    if (!player || !player->running()) {
+        manualKeyStrokes_.clear();
+        manualKeyStrokeIndex_ = 0;
+        manualKeyNextAtMs_ = 0;
+        return;
+    }
+    if (manualKeyStrokeIndex_ >= manualKeyStrokes_.size()) {
+        manualKeyStrokes_.clear();
+        manualKeyStrokeIndex_ = 0;
+        manualKeyNextAtMs_ = 0;
+        return;
+    }
+    if (!g_keyboardFor.empty() || player->hasPendingTextInput()) {
+        manualKeyStrokes_.clear();
+        manualKeyStrokeIndex_ = 0;
+        manualKeyNextAtMs_ = 0;
+        platform::notify(ui::tr(ui::Str::KeyboardRequestPending), "game text request pending");
+        updateTextInput(player, false);
+        return;
+    }
+    const uint64_t now = platform::nowMs();
+    if (now < manualKeyNextAtMs_) return;
+
+    input::KbmInput tap;
+    tap.keys = std::move(manualKeyStrokes_[manualKeyStrokeIndex_++]);
+    player->sendKbm(tap);
+    // Keep each character in a separate report window. This limits pressure
+    // on the input queue and leaves the cloud game time to process the tap.
+    manualKeyNextAtMs_ = now + 40;
+    if (manualKeyStrokeIndex_ >= manualKeyStrokes_.size()) {
+        manualKeyStrokes_.clear();
+        manualKeyStrokeIndex_ = 0;
+        manualKeyNextAtMs_ = 0;
+    }
+}
+
 void StreamScreen::applyDeband_() { display::setDeband(deband_ == 3 ? autoDeband_.level() : deband_); }
 
 void StreamScreen::syncFromSettings() {
@@ -106,7 +192,8 @@ void StreamScreen::syncFromSettings() {
         std::lock_guard<std::mutex> argLock(g_argMutex);
         tile = g_playTile;
     }
-    std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
+    float micGain = 0.0f;
+    std::unique_lock<std::mutex> settingsLock(g_settingsMutex);
     bool hasCustom = false;
     GameProfile prof = g_settings.profileForGame(tile.productId, tile.titleId, &hasCustom);
     hasCustomProfile_ = hasCustom;
@@ -116,7 +203,7 @@ void StreamScreen::syncFromSettings() {
     showStats_ = g_settings.streamStats;
     menu_.setStatsOn(showStats_);
     menu_.setStatsMask(g_settings.statsMask);
-    sharpness_ = g_autoplay.sharpness >= 0 ? g_autoplay.sharpness : prof.sharpness;
+    sharpness_ = g_autoplay.sharpness >= 0 ? g_autoplay.sharpness : (g_settings.performanceMode == 1 ? 0 : prof.sharpness);
     display::setSharpness(kSharpAmount[std::clamp(sharpness_, 0, 3)]);
     deband_ = g_autoplay.deband >= 0 ? g_autoplay.deband : prof.deband;
     applyDeband_();
@@ -142,9 +229,7 @@ void StreamScreen::syncFromSettings() {
     media::audioSetRoute(static_cast<media::AudioRoute>(g_settings.audioRoute));
     media::audioSetVoiceRouting(g_settings.voiceRouting);
     media::setPadSpeakerVolume(g_settings.padSpeakerVolume);
-    if (g_player) {
-        g_player->setMicGain(g_settings.micGainFactor());
-    }
+    micGain = g_settings.micGainFactor();
 
     menu_.setProfileValues(streamResolution_, sharpness_, deband_, upscaler_,
                            triggerStrength_, deadzone_, circleConfirms_, hasCustomProfile_);
@@ -152,6 +237,9 @@ void StreamScreen::syncFromSettings() {
     menu_.setTouchpadShortcuts(touchpadShortcuts_);
     menu_.setPadSpeakerVolume(g_settings.padSpeakerVolume);
     overlaySeq_ = 0;
+    settingsLock.unlock();
+    std::lock_guard<std::mutex> playerLock(g_playerMutex);
+    if (g_player) g_player->setMicGain(micGain);
 }
 
 void StreamScreen::executeTouchpadAction_(input::TouchpadAction act, const char* triggerName) {
@@ -246,6 +334,11 @@ void StreamScreen::executeTouchpadAction_(input::TouchpadAction act, const char*
 
 void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, bool menuCombo) {
     std::lock_guard<std::mutex> lock(g_playerMutex);
+    // Service the game's ShowVirtualKeyboard request on the main thread.
+    // The handler existed but was only called during idle cleanup, so games
+    // requesting a password or other text never opened the PS4 system keyboard.
+    updateTextInput(g_player, manualKeyboardBusy_());
+    pollManualKeyboard_(g_player);
     if (g_player != overlayPlayer_ || (g_player && g_player->reconnects() != playerReconnects_)) {
         // A new stream, or a new session after a reconnection: the
         // other controllers are announced again.
@@ -316,7 +409,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         overlaySeq_ = 0;
     }
     if (g_player) {
-        updateTextInput(g_player);
+        updateTextInput(g_player, manualKeyboardBusy_());
         if (pad.touching) touchLastX_ = pad.touchX;
 
         // L3 + R3 simultaneous press toggles HUD statistics overlay
@@ -345,7 +438,8 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             overlaySeq_ = 0;
         }
         bool wasOpen = menu_.isOpen();
-        if (!wasOpen && (menuCombo || swipeMenu_ || usbMenu >= 0) && g_keyboardFor.empty()) {
+        if (!wasOpen && (menuCombo || swipeMenu_ || usbMenu >= 0) && g_keyboardFor.empty() &&
+            !manualKeyboardBusy_()) {
             menuUsbOwner_ = menuCombo || swipeMenu_ ? -1 : usbMenu;
             menu_.setUsbOwner(menuUsbOwner_ >= 0 ? input::usbPadPlayer(menuUsbOwner_) : -1);
             if (menuUsbOwner_ >= 0)
@@ -390,6 +484,9 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 XC_LOGI("menu_: Xbox button (player %d)", player + 1);
                 break;
             }
+            case ui::MenuAction::Keyboard:
+                openManualKeyboard_(g_player);
+                break;
             case ui::MenuAction::Player:
                 input::setUsbPadPlayer(menuUsbOwner_, menu_.usbOwnerPlayer());
                 break;
@@ -407,9 +504,13 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
                 streamResolution_ = menu_.resolution();
                 g_tierPicked = true;
                 // The user's own Xbox: 1080p is its top tier ("1440").
+#if defined(XC_TARGET_PS4) || defined(__ORBIS__) || defined(__PS4__)
+                g_player->requestResolution(streamResolution_ == 1 ? "720HQ" : "1080HQ");
+#else
                 g_player->requestResolution(streamResolution_ == 1 ? "720HQ"
                                             : streamResolution_ == 2 || g_playingHome ? "1440"
                                                                                       : "1080HQ");
+#endif
                 {
                     std::lock_guard<std::mutex> settingsLock(g_settingsMutex);
                     if (hasCustomProfile_) {
@@ -603,7 +704,8 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         }
         input::KbmInput touchKbm;
         bool touchDrag = false;
-        if (mouseKeyboard_ && touchpadMouse_ && !menu_.isOpen() && g_keyboardFor.empty() && !menuCombo) {
+        if (mouseKeyboard_ && touchpadMouse_ && !menu_.isOpen() && g_keyboardFor.empty() &&
+            !manualKeyboardBusy_() && !menuCombo) {
             touchDrag = input::touchpadAsMouse(pad, platform::nowMs(), touchMouse_, touchKbm);
         } else {
             if (touchMouse_.prevButtons != 0) touchKbm.moved = true;  // let go of any held touchpad mouse button
@@ -612,7 +714,8 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         // Touchpad click left / click right action resolution
         input::TouchpadAction clickAct = (touchLastX_ >= 0.5f) ? touchpadShortcuts_.clickRight : touchpadShortcuts_.clickLeft;
         const char* clickSide = (touchLastX_ >= 0.5f) ? "click right" : "click left";
-        if (pad.btnTouchpad && !prevTouchpad_ && !menuCombo && !touchDrag && g_keyboardFor.empty()) {
+        if (pad.btnTouchpad && !prevTouchpad_ && !menuCombo && !touchDrag && g_keyboardFor.empty() &&
+            !manualKeyboardBusy_()) {
             if (menu_.isOpen()) {
                 if (clickAct == input::TouchpadAction::GameMenu) {
                     swipeMenu_ = true;
@@ -649,7 +752,8 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         bool held = pad.dpadUp || pad.dpadDown || pad.dpadLeft || pad.dpadRight || pad.btnA || pad.btnB ||
                     pad.btnX || pad.btnY || pad.btnOptions || pad.btnTouchpad;
         // A menu a USB controller opened is that controller's: player 1 plays on.
-        if ((menu_.isOpen() && menuUsbOwner_ < 0) || !g_keyboardFor.empty()) padReleased_ = false;
+        if ((menu_.isOpen() && menuUsbOwner_ < 0) || !g_keyboardFor.empty() || manualKeyboardBusy_())
+            padReleased_ = false;
         else if (!held) padReleased_ = true;
         if (!padReleased_ || menuCombo) sent = input::ControllerState{};
         else if (!menu_.isOpen() && !touchDrag) {
@@ -663,7 +767,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         // Touchpad swipe gestures (once per swipe; the games never see the
         // touchpad's touches). In MKB games the touchpad moves the mouse while the menu is closed.
         bool swipeOn = (!mouseKeyboard_ || !touchpadMouse_) || menu_.isOpen();
-        if (swipeOn && pad.touching && !pad.btnTouchpad && g_keyboardFor.empty()) {
+        if (swipeOn && pad.touching && !pad.btnTouchpad && g_keyboardFor.empty() && !manualKeyboardBusy_()) {
             if (!swipe_.active) swipe_ = {true, false, pad.touchX, pad.touchY};
             float dx = pad.touchX - swipe_.x, dy = swipe_.y - pad.touchY;  // dy > 0: up
             bool right = dx > 0.30f && std::abs(dy) < 0.30f, up = dy > 0.40f && std::abs(dx) < 0.30f;
@@ -693,7 +797,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             if (!pad.touching) swipe_.fired = false;
             else if (pad.btnTouchpad) swipe_.fired = true;
         }
-        if (!menu_.isOpen()) {
+        if (!menu_.isOpen() && g_keyboardFor.empty() && !manualKeyboardBusy_()) {
             input::ControllerState vpad0;
             bool vconn0 = false;
             if (virtualGamepadState(0, vpad0, vconn0) && vconn0) {
@@ -713,7 +817,8 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         // in the slot by itself.
         int kbSlot = keyboardPadSlot(kbm_.keyboard || kbm_.mouse);
         kbPad_ = input::ControllerState{};
-        if (kbSlot >= 0 && !menu_.isOpen()) input::keyboardAsGamepad(kbm_, mouseStick_, kbPad_, platform::nowMs(), keyMap_);
+        if (kbSlot >= 0 && !menu_.isOpen() && !manualKeyboardBusy_())
+            input::keyboardAsGamepad(kbm_, mouseStick_, kbPad_, platform::nowMs(), keyMap_);
         int alone = kbSlot >= 0 && !input::padConnected(kbSlot) ? kbSlot : -1;
         if (alone != kbSlotAttached_) {
             if (kbSlotAttached_ >= 0 && !input::padConnected(kbSlotAttached_)) g_player->setPadConnected(kbSlotAttached_, false);
@@ -725,9 +830,9 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         } else if (kbSlot >= 0) {
             // Added to that player's pad in the loop below.
         }
-        if (kbSlot >= 0 && !menu_.isOpen()) {
+        if (kbSlot >= 0 && !menu_.isOpen() && !manualKeyboardBusy_()) {
             if (touchKbm.moved) g_player->sendKbm(touchKbm);
-        } else if (!menu_.isOpen()) {
+        } else if (!menu_.isOpen() && !manualKeyboardBusy_()) {
         // USB keyboard and mouse (plus the touchpad mouse in MKB games):
         // straight to the game while the app's menu is closed; F12 is the app's.
             input::KbmInput toGame = kbm_;
@@ -752,6 +857,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
             keysInGame_.clear();
             g_player->sendKbm(release);
         }
+        pumpManualKeyboard_(g_player);
         // The other players' controllers, straight to the game.
         for (int i = 1; i < input::kMaxPads; ++i) {
             input::ControllerState other;
@@ -805,6 +911,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         // focus (the desktop shell lets go of it at once then). A no-op on
         // the PS5.
         setMouseCaptured_((kbm_.keyboard || kbm_.mouse) && !menu_.isOpen() && g_keyboardFor.empty() &&
+                          !manualKeyboardBusy_() &&
                           shell::hasFocus());
     } else {
         setMouseCaptured_(false);
@@ -884,7 +991,11 @@ void StreamScreen::idle() {
     keysInGame_.clear();
     kbSlotAttached_ = -1;
     mouseStick_ = {};
-    if (!g_keyboardFor.empty()) updateTextInput(nullptr);
+    if (!g_keyboardFor.empty()) updateTextInput(nullptr, false);
+    pollManualKeyboard_(nullptr);  // finish and discard a manual OSK opened by the old stream
+    manualKeyStrokes_.clear();
+    manualKeyStrokeIndex_ = 0;
+    manualKeyNextAtMs_ = 0;
     touchEnabled_ = false;  // each stream starts with touch off
     if (overlayShown_) {
         display::setOverlay(nullptr, 0, 0, 0, 0, 0);

@@ -17,8 +17,32 @@ bool containsWordBoundary(const std::string& text, const std::string& token) {
     return false;
 }
 
+bool isGtaViTitle(const std::string& name) {
+    return name.find("grand theft auto vi") != std::string::npos ||
+           name.find("grand theft auto 6") != std::string::npos;
+}
+
+bool isGtaViSearchAlias(const std::string& word) {
+    static const char* kGtaViAliases[] = {
+        "gr", "gr6", "gta6", "gtavi", "grandtheftauto", "grandtheftautovi",
+        "قراند", "قراند6", "قراند٦", "قراندستة", "قراندسته", "جراند", "ستة", "سته", "٦"
+    };
+    for (const char* alias : kGtaViAliases) {
+        if (word == alias) return true;
+    }
+    return false;
+}
+
+bool isGtaViQuery(const std::vector<std::string>& words) {
+    for (const auto& word : words) {
+        if (isGtaViSearchAlias(word)) return true;
+    }
+    return !words.empty() && (words.front() == "grand" || words.front() == "gta");
+}
+
 bool matchSearchWord(const std::string& name, const std::string& word) {
     if (name.find(word) != std::string::npos) return true;
+    if (isGtaViTitle(name) && isGtaViSearchAlias(word)) return true;
     static const std::pair<const char*, const char*> kRoman[] = {
         {"1", "i"}, {"i", "1"},
         {"2", "ii"}, {"ii", "2"},
@@ -103,7 +127,37 @@ void AppUi::runSearch(bool keepPosition) {
         const GameTile* tile;
     };
     std::vector<Hit> hits;
-    for (const auto& t : tab_ == Tab::GamePass ? gamePassPool_ : libraryPool_) {
+    const auto& primaryPool = tab_ == Tab::GamePass ? gamePassPool_ : libraryPool_;
+    std::vector<const GameTile*> searchTiles;
+    searchTiles.reserve(primaryPool.size() + owned_.size() + purchasable_.size() +
+                        (isGtaViQuery(words) ? libraryPool_.size() : 0));
+    for (const auto& t : primaryPool) searchTiles.push_back(&t);
+    if (tab_ == Tab::Library) {
+        for (const auto* list : {&owned_, &purchasable_}) {
+            for (const auto& t : *list) {
+                const bool duplicate = std::any_of(searchTiles.begin(), searchTiles.end(), [&](const GameTile* existing) {
+                    return (!t.productId.empty() && existing->productId == t.productId) ||
+                           (!t.titleId.empty() && existing->titleId == t.titleId);
+                });
+                if (!duplicate) searchTiles.push_back(&t);
+            }
+        }
+    }
+    // The default search tab is Game Pass. GTA VI may be a separately owned/
+    // purchased cloud title rather than a Game Pass item, so include its
+    // library card for GTA-specific queries without claiming Game Pass access.
+    if (tab_ == Tab::GamePass && isGtaViQuery(words)) {
+        for (const auto& t : libraryPool_) {
+            if (!isGtaViTitle(fold(t.name))) continue;
+            const bool duplicate = std::any_of(searchTiles.begin(), searchTiles.end(), [&](const GameTile* existing) {
+                return existing->productId == t.productId ||
+                       (!existing->titleId.empty() && existing->titleId == t.titleId);
+            });
+            if (!duplicate) searchTiles.push_back(&t);
+        }
+    }
+    for (const GameTile* tile : searchTiles) {
+        const auto& t = *tile;
         if (hidden_.count(t.productId)) continue;
         if (tab_ == Tab::GamePass && filterPlan_ != 4) {
             if (filterPlan_ == 0) {
@@ -168,6 +222,10 @@ void AppUi::runSearch(bool keepPosition) {
             } else {
                 score = 2;
             }
+            const bool gtaViAliasQuery = isGtaViSearchAlias(words[0]) ||
+                                         (words[0] == "gta" && words.size() > 1 &&
+                                          (words[1] == "6" || words[1] == "vi"));
+            if (isGtaViTitle(name) && gtaViAliasQuery) score = -1;
         }
         if (!t.playable) score += 3;  // in "Your games": owned before games to buy
         // Lowest price: by the price now (with any discount, not the regular
@@ -457,6 +515,7 @@ void AppUi::typeText(std::string_view utf8) {
                 searchOnKeys_ = false;
                 resultFocus_ = 0;
                 dirty_ = true;
+                break;  // Ignore remaining bytes in this event batch after submit.
             }
         } else if (static_cast<unsigned char>(ch) >= 0x20 && (query_.size() < 64 || (ch & 0xC0) == 0x80)) {
             if (ch == ' ' && (query_.empty() || query_.back() == ' ')) continue;  // as the Space key
@@ -489,17 +548,17 @@ std::vector<int> AppUi::keyCenters(int row) const {
     // Caller holds mutex_.
     std::vector<int> out;
     if (row < kKeyRows) {
-        for (int k = 0; k < kKeyCols; ++k) out.push_back(kMargin + k * (kKeyW + kKeyGap) + kKeyW / 2);
+        for (int k = 0; k < kKeyCols; ++k) out.push_back(kHomeContentX + k * (kKeyW + kKeyGap) + kKeyW / 2);
     } else if (row == kKeyRows) {
         for (int k = 0; k < 3; ++k)
-            out.push_back(kMargin + kWideCols[k] * (kKeyW + kKeyGap) + (kWideSpan[k] * kKeyW + (kWideSpan[k] - 1) * kKeyGap) / 2);
+            out.push_back(kHomeContentX + kWideCols[k] * (kKeyW + kKeyGap) + (kWideSpan[k] * kKeyW + (kWideSpan[k] - 1) * kKeyGap) / 2);
     } else {
         int r = row - kKeyRows - 1;
         auto chips = filterRow(r);
         int n = static_cast<int>(chips.size());
         constexpr int kCols = 3;
         int w = (kKeysW - kChipGap * (kCols - 1)) / kCols;
-        for (int k = 0; k < n; ++k) out.push_back(kMargin + k * (w + kChipGap) + w / 2);
+        for (int k = 0; k < n; ++k) out.push_back(kHomeContentX + k * (w + kChipGap) + w / 2);
     }
     return out;
 }

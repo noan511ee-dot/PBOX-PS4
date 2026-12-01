@@ -84,6 +84,7 @@ constexpr Column kEnglish = {
     "Sections",                                      // Sections
     "Updating the game list...",                     // UpdatingList
     "Game menu",                                     // MenuTitle
+    "Open keyboard",                                 // MenuKeyboard
     "Statistics",                                    // MenuStats
     "On",                                            // On
     "Off",                                           // Off
@@ -335,11 +336,11 @@ constexpr Column kEnglish = {
     "Removed from wishlist",                          // RemovedFromWishlist
     "%s is on sale!",                                 // WishlistOnSale
     "%s joined Game Pass!",                           // WishlistInGamePass
-    "Support the project",                            // SupportProject
-    "Support PBOX Development",                      // SupportTitle
-    "PBOX is an open-source project passionately maintained to bring the best Xbox Cloud Gaming experience to PlayStation 5. If you enjoy the app and would like to support ongoing development, frequent updates and new features, consider buying me a coffee on Ko-Fi!", // SupportMessage
-    "Ko-fi",                                          // SupportKoFi
-    "Scan with your phone to support",                // ScanToDonate
+    "Technical support",                              // SupportProject
+    "PBOX Technical Support",                         // SupportTitle
+    "Need help with PBOX? Scan the code or open Telegram for setup, sign-in, or streaming help. Include your app version and error code; never share passwords or sign-in codes.", // SupportMessage
+    "Telegram",                                       // SupportKoFi
+    "Scan to chat with PBOX support",                  // ScanToDonate
     "Test sound",                                     // TestSound
     "Wishlist is empty",                              // WishlistEmpty
     // Loading tips
@@ -347,7 +348,7 @@ constexpr Column kEnglish = {
     "USB keyboard and mouse plugged into the console are supported in enabled cloud games", // TipKeyboardMouse
     "Claim free games, trials, and discover store promotions directly from the app library", // TipFreeStore
     "Encountered an issue? Open Bug Report to scan a QR code with auto-attached console logs", // TipBugReportQr
-    "Enjoying the project? Support future development via Ko-fi in the Settings tab!", // TipSupportKofi
+    "Need help? Open PBOX Technical Support from Settings.", // TipSupportKofi
     "Enable 120 Hz display output in Settings for reduced frame latency and smoother response", // Tip120HzVideo
     "Calibrate DualSense stick dead zones in Settings to eliminate stick drift and improve precision", // TipAnalogDeadzone
     "Use the DualSense built-in microphone for party and multiplayer game voice chat", // TipDualSenseMic
@@ -366,7 +367,7 @@ constexpr Column kEnglish = {
     // Settings descriptions
     "Changes the language of the application interface and the preferred audio and subtitles in cloud games", // SettingDescLanguage
     "Sets the maximum stream tier (1080p, 720p, or Best available). Best can upscale to a 4K display; the cloud stream itself may remain 1080p or 1440p. Takes effect on the next launch", // SettingDescResolution
-    "Selects the Microsoft datacenter region for streaming (Automatic or specific regions). Takes effect on the next launch", // SettingDescRegion
+    "Selects the streaming region. Auto uses a currently available region only when recent in-app game sessions measured it at least 8 ms faster than the service default; manual choice wins", // SettingDescRegion
     "Adjusts the inner dead zone of DualSense analog sticks to prevent stick drift and unintended movement", // SettingDescDeadzone
     "Enables or disables impulse trigger vibration emulation on DualSense L2 and R2 adaptive triggers", // SettingDescTriggerRumble
     "Toggles the confirm and back button layout between Cross (Western style) and Circle (Japanese style)", // SettingDescConfirmButton
@@ -383,7 +384,7 @@ constexpr Column kEnglish = {
     "Plays a distinctive chime when your wait in the xCloud queue finishes and your game is ready", // SettingDescQueueReady
     "Runs a complete diagnostic on your Xbox Live sign-in, validating access tokens, profile, and subscriptions", // SettingDescCheckSignIn
     "Measures ping (RTT) and jitter to cloud gaming datacenters across multiple global regions", // SettingDescNetworkTest
-    "Displays a QR Code to support the developer via Ko-fi and help keep the project actively maintained", // SettingDescSupportProject
+    "PBOX Technical Support QR code and Telegram link are shown directly in Settings", // SettingDescSupportProject
     "What's New",                                     // WhatsNew
     "What's New",                                     // WhatsNewTitle
     "Controller speaker",                             // PadSpeakerVolume
@@ -422,7 +423,7 @@ constexpr Column kEnglish = {
     "Offline mode",                                   // OfflineMode
     "Preview features (xCloud)",                      // PreviewFeatures
     "Enables preview client features and ad-supported Free-to-Play cloud streaming for accounts without Game Pass.", // SettingDescPreviewFeatures
-    "Requires Xbox Game Pass Ultimate for cloud streaming", // GamePassRequired
+    "An eligible Xbox cloud access method is required for this game", // GamePassRequired
     "In queue (wait time indeterminate • waiting for %s)", // InQueueIndeterminate
     "In queue (estimated wait: %s • waiting for %s)", // InQueueEstimated
     "To stream free-to-play games beyond Fortnite without Game Pass, enable 'Preview Features' in app Settings and on xbox.com/play.", // F2pPreviewRequiredDesc
@@ -449,4 +450,66 @@ constexpr Column kEnglish = {
     "Remove",                                         // RemoveTrophiesConfirm
     "Removed %s trophy title(s) from this profile.",  // TrophiesRemovedToast
     "Syncing achievements...",                        // SyncingTrophies
+    "Scan this code with your phone to open the download page.", // UpdateScan
+    "Updating is manual and safe: this app never deletes or replaces your installed version by itself.", // UpdateManualNote
+    "New version %s - you have %s", // UpdateVersionLine
+    "Profile & system", // AccountManager
+    "Who's playing today?", // AccountChooserTitle
+    "Choose a saved account, add another with Microsoft device-code sign-in, or remove the active account. Passwords are never stored; refresh tokens stay on this device.", // SettingDescAccounts
+    "Xbox account", // AccountFallbackName
+    "Add new", // AddAccount
+    "Remove active account", // RemoveAccount
+    "Remove saved account?", // RemoveAccountConfirmTitle
+    "This removes the saved Microsoft sign-in token from this device. It does not cancel the account's subscription or delete the Microsoft account.", // RemoveAccountConfirmBody
+    "Remove account", // RemoveAccountConfirm
+    "This saved account is unavailable. Choose another account or sign in again.", // AccountUnavailable
+    "Could not create a local account identifier.", // AccountIdCreationFailed
+    "Could not save the account list. No saved account was removed.", // AccountStoreWriteFailed
+    "Share active session count", // SharePresence
+    "When enabled, PBOX sends a temporary session token so the PBOX dashboard can count active sessions. No Xbox account, gamertag, game title or permanent device ID is included. This setting is off by default and can be disabled at any time. The website host still receives the network connection needed to deliver the request.", // SettingDescSharePresence
+    "General", // SettingsGeneral
+    "Account", // SettingsAccount
+    "System", // SettingsSystem
+    "Devices & connections", // SettingsDevices
+    "Preferences", // SettingsPreferences
+    "Help & support", // SettingsSupport
+    "Xbox Cloud Gaming rejected this device for this title (DeviceTypeNotAllowed). This restriction is enforced by Xbox and cannot be bypassed by PBOX. Try a supported device or check with Xbox Support.", // DeviceTypeNotAllowed
+    "Local app PIN", // LocalPin
+    "Adds a local 4–8 digit PIN prompt before account and network services start. This is a privacy convenience only: it does not protect Xbox tokens or resist someone who can alter local app files.", // SettingDescLocalPin
+    "Set / change PIN", // PinManage
+    "Remove PIN", // PinRemove
+    "Enter current PIN", // PinEnterCurrent
+    "Enter a new 4–8 digit PIN", // PinEnterNew
+    "Confirm the new PIN", // PinConfirmNew
+    "Incorrect PIN", // PinWrong
+    "The PINs did not match", // PinMismatch
+    "Use 4–8 digits", // PinInvalid
+    "The system number keyboard is unavailable", // PinKeyboardUnavailable
+    "Local PIN saved", // PinSaved
+    "Local PIN removed", // PinRemoved
+    "Could not update the local PIN file", // PinStorageFailed
+    "Play in the cloud",                              // PlayInCloud
+    "No friends are playing this game right now",    // NoFriendsPlaying
+    "Your game statistics",                          // GameStatistics
+    "Captures",                                      // Captures
+    "Gameplay captures are unavailable for cloud streaming; this is official game artwork", // NoCloudCaptures
+    "Startup animation",                           // StartupAnimationEnabled
+    "Play a short animation before the sign-in and game library. A button press skips it.", // SettingDescStartupAnimationEnabled
+    "Animation",                                    // StartupAnimationChoice
+    "Choose the existing PBOX intro or an Xbox 360, Xbox One, or Xbox One X startup clip.", // SettingDescStartupAnimationChoice
+    "PBOX default",                                 // StartupPboxDefault
+    "Xbox 360",                                     // StartupXbox360
+    "Xbox One",                                     // StartupXboxOne
+    "Xbox One X",                                   // StartupXboxOneX
+    "Startup sound",                                // StartupSound
+    "Play the sound bundled with the selected startup animation.", // SettingDescStartupSound
+    "PREVIEW",                                      // StartupPreview
+    "Stream boost mode", // StreamBoostMode
+    "Manual", // BoostManual
+    "Performance (720p)", // BoostPerformance
+    "Quality (1080p)", // BoostQuality
+    "Manual keeps current settings; Performance requests 720p and caps bitrate at 8 Mbps; Quality requests 1080p and caps at 13 Mbps. PS4 cannot guarantee 1440p or 120 game fps.", // SettingDescBoostMode
+    "The PS4 system keyboard could not be opened.", // KeyboardUnavailable
+    "The game requested its own text input; its system keyboard will open instead.", // KeyboardRequestPending
+    "Manual keyboard entry supports English letters, numbers, and basic ASCII symbols only.", // KeyboardAsciiOnly
 };

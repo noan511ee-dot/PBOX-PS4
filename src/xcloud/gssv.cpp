@@ -9,8 +9,10 @@
 #include "platform/platform.h"
 #include "util/log.h"
 #include "xcloud/catalog.h"
+#include "xcloud/diagnostics.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -18,6 +20,12 @@
 #include <optional>
 
 namespace xc::xcloud {
+
+std::string titleIdText(const json::Value& value) {
+    if (value.isString()) return value.str();
+    if (value.isNumber()) return std::to_string(value.asInt());
+    return {};
+}
 
 namespace {
 constexpr const char* kClientHeader = "XboxComBrowser";
@@ -347,6 +355,7 @@ bool GssvClient::listTitles(std::vector<Title>& out, std::string& err, bool rece
             XC_LOGW("title list: page %d: %s, asking again (%d/%d)", pages + 1, describe(r).c_str(), attempt + 1, kTries);
             platform::sleepMs(1000u << (attempt - 1));
         }
+        logServiceJson(recentOnly ? "/v2/titles/mru" : "/v2/titles", r.status, r.body);
         if (!r.ok() || !j) {
             err = "title list failed: " + describe(r);
             return false;
@@ -361,6 +370,10 @@ bool GssvClient::listTitles(std::vector<Title>& out, std::string& err, bool rece
                 std::printf("%s\n", t.dump().c_str());
             Title title;
             title.titleId = t["titleId"].str();
+            if (title.titleId != "None") {
+                std::transform(title.titleId.begin(), title.titleId.end(), title.titleId.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            }
             title.productId = t["details"]["productId"].str();
             title.hasEntitlement = t["details"]["hasEntitlement"].asBool();
             title.xboxTitleId = t["details"]["xboxTitleId"].str();
@@ -375,7 +388,7 @@ bool GssvClient::listTitles(std::vector<Title>& out, std::string& err, bool rece
                 ++inputTypes[input.str()];
                 if (input.str() == "MKB") title.mouseKeyboard = true;
             }
-            For (const auto& d : t["details"]["allowedDeviceTypes"].items())
+            for (const auto& d : t["details"]["allowedDeviceTypes"].items())
                 if (d.isString() && !d.str().empty()) title.allowedDeviceTypes.push_back(d.str());
             // What lets this account play it: a subscription's program
             // (CALLISTO for Game Pass in the cloud), F2P, or FERDINAND, the
@@ -443,19 +456,16 @@ bool GssvClient::hydrateTitles(std::vector<Title>& titles, const std::string& ma
             for (const char* purpose : {"Poster", "BoxArt", "Tile"}) {
                 for (const auto& img : loc["Images"].items()) {
                     if (img["ImagePurpose"].str() == purpose) {
-                        std::string uri = img["Uri"].str();
-                        if (!uri.empty()) {
-                            if (uri.rfind("//", 0) == 0) uri = "https:" + uri;
-                            image = std::move(uri);
-                            break;
-                        }
+                        image = img["Uri"].str();
+                        break;
                     }
                 }
                 if (!image.empty()) break;
             }
+            if (image.rfind("//", 0) == 0) image = "https:" + image;
             for (Title* t : it->second) {
-                if (!name.empty()) t->name = name;
-                if (!image.empty()) t->imageUrl = image;
+                t->name = name;
+                t->imageUrl = image;
             }
         }
     }
@@ -464,105 +474,126 @@ bool GssvClient::hydrateTitles(std::vector<Title>& titles, const std::string& ma
 
 bool GssvClient::listConsoles(std::vector<Console>& out, std::string& err) {
     out.clear();
-    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", url("/v6/servers/home")));
-    auto j = json::parse(r.body);
-    if (!r.ok() || !j) {
-        err = "list consoles failed: " + describe(r);
+    net::Response r;
+    std::optional<json::Value> j;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", url("/v6/servers/home")));
+        j = json::parse(r.body);
+        if (r.ok() && j) break;
+        const bool transient = r.status == 0 || r.status == 408 || r.status == 429 || r.status >= 500 || (r.ok() && !j);
+        if (!transient || attempt == 2) {
+            err = "console list failed: " + describe(r);
+            return false;
+        }
+        XC_LOGW("xHome device-list request failed transiently (HTTP %d); retry %d/2", r.status, attempt + 1);
+        platform::sleepMs(attempt == 0 ? 250 : 500);
+    }
+    if (!j->isObject() || !(*j)["results"].isArray()) {
+        err = "console list failed: unexpected response format";
         return false;
     }
-    const auto& list = (*j)["results"].isArray() ? (*j)["results"] : *j;
-    for (const auto& item : list.items()) {
-        Console c;
-        c.serverId = item["serverId"].str();
-        if (c.serverId.empty()) continue;
-        c.deviceName = item["deviceName"].str();
-        c.consoleType = item["consoleType"].str();
-        c.powerState = item["powerState"].str();
-        c.playPath = item["playPath"].str();
-        c.outOfHomeWarning = item["outOfHomeWarning"].asBool();
-        c.wirelessWarning = item["wirelessWarning"].asBool();
-        out.push_back(std::move(c));
+    for (const auto& c : (*j)["results"].items()) {
+        static bool keysLogged = false;  // which fields the service sends (names only)
+        if (!keysLogged) {
+            keysLogged = true;
+            std::string keys;
+            for (const auto& [k, v] : c.members()) keys += k + (v.isString() ? "" : "*") + " ";
+            XC_LOGI("console fields: %s", keys.c_str());
+        }
+        Console con;
+        con.serverId = c["serverId"].str();
+        con.deviceName = c["deviceName"].str();
+        con.consoleType = c["consoleType"].str();
+        con.powerState = c["powerState"].str();
+        con.playPath = c["playPath"].str();
+        con.outOfHomeWarning = c["outOfHomeWarning"].asBool();
+        con.wirelessWarning = c["wirelessWarning"].asBool();
+        if (!con.serverId.empty()) out.push_back(std::move(con));
     }
     return true;
 }
 
 bool GssvClient::startSession(const std::string& titleId, const std::string& locale, std::string& err, int* status) {
-    if (status) *status = 0;
-    sessionPath_.clear();
-
     json::Value settings = json::Value::object();
     settings.set("nanoVersion", "V3;WebrtcTransport.dll");
     settings.set("enableTextToSpeech", false);
+    settings.set("magnifier", false);
     settings.set("highContrast", 0);
-    settings.set("locale", locale.empty() ? std::string("en-US") : locale);
+    settings.set("locale", locale);
     settings.set("useIceConnection", false);
     settings.set("timezoneOffsetMinutes", 0);
-    settings.set("osName", resolution_ == Resolution::P720 ? "android" : "windows");
+    settings.set("sdkType", "web");
+    settings.set("osName", resolution_ == Resolution::P720       ? "android"
+                           : resolution_ == Resolution::P1080HQ ? "tizen"
+                                                                : "windows");
+    settings.set("enableOptionalDataCollection", false);
 
     json::Value body = json::Value::object();
-    body.set("clientSessionId", "");
-    body.set("titleId", isHome() ? std::string("") : titleId);
+    bool home = offering_ == "xhome";
+    body.set("clientSessionId", [] {  // a new id per session, as the web client sends
+        uint8_t b[16];
+        platform::randomBytes(b, sizeof b);
+        b[6] = static_cast<uint8_t>((b[6] & 0x0f) | 0x40);
+        b[8] = static_cast<uint8_t>((b[8] & 0x3f) | 0x80);
+        char id[37];
+        std::snprintf(id, sizeof id, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", b[0], b[1], b[2],
+                      b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+        return std::string(id);
+    }());
+    body.set("titleId", home ? "" : titleId);
     body.set("systemUpdateGroup", "");
-    body.set("settings", std::move(settings));
-    body.set("serverId", isHome() ? titleId : std::string(""));
+    body.set("settings", settings);
+    body.set("serverId", home ? titleId : "");
     body.set("fallbackRegionNames", json::Value::array());
 
-    std::string endpoint = isHome() ? "/v5/sessions/home/play" : "/v5/sessions/cloud/play";
-    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "POST", url(endpoint), body.dump()));
+    std::string kind = offering_ == "xhome" ? "home" : "cloud";
+    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "POST", url("/v5/sessions/" + kind + "/play"), body.dump()));
     if (status) *status = r.status;
     auto j = json::parse(r.body);
-    if (!r.ok() || !j) {
-        err = "start session failed: " + describe(r);
+    if (!r.ok() || !j || !(*j)["sessionPath"].isString() || (*j)["sessionPath"].str().empty()) {
+        logServiceJson("/v5/sessions/" + kind + "/play (failed start)", r.status, r.body);
+        err = "session start failed: " + (r.ok() ? std::string("missing or empty sessionPath") : describe(r));
         return false;
     }
     sessionPath_ = (*j)["sessionPath"].str();
-    if (sessionPath_.empty()) {
-        err = "start session: missing sessionPath";
-        return false;
-    }
-    XC_LOGI("gssv session started: %s", sessionPath_.c_str());
+    XC_LOGI("session created");  // not its id
     return true;
 }
 
-bool GssvClient::sessionState(SessionStatus& out, std::string& err) {
-    out = SessionStatus{};
-    if (sessionPath_.empty()) {
-        err = "no active session";
-        return false;
+bool GssvClient::sessionState(SessionStatus& out, std::string& err, int* status) {
+    net::Response r;
+    std::optional<json::Value> j;
+    constexpr int kTries = 3;
+    for (int attempt = 1; attempt <= kTries; ++attempt) {
+        r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", sessionUrl("/state")));
+        j = json::parse(r.body);
+        if (r.ok() && j) break;
+        const bool transient = r.status == 0 || r.status == 408 || r.status == 429 || r.status >= 500 || (r.ok() && !j);
+        if (!transient || attempt == kTries) break;
+        XC_LOGW("session state: %s; retry %d/%d", describe(r).c_str(), attempt, kTries - 1);
+        platform::sleepMs(static_cast<uint32_t>(250u << (attempt - 1)));
     }
-    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", sessionUrl("/state")));
-    auto j = json::parse(r.body);
+    if (status) *status = r.status;
     if (!r.ok() || !j) {
         err = "session state failed: " + describe(r);
         return false;
     }
     out.raw = (*j)["state"].str();
     out.state = parseState(out.raw);
-    const auto& ed = (*j)["errorDetails"];
-    if (ed.isObject()) {
-        out.errorCode = ed["code"].str();
-        out.errorMessage = ed["message"].str();
-    }
+    out.errorCode = (*j)["errorDetails"]["code"].str();
+    out.errorMessage = (*j)["errorDetails"]["message"].str();
     return true;
 }
 
 int GssvClient::titleWaitSeconds(const std::string& titleId) {
-    if (titleId.empty() || isHome()) return -1;
+    if (titleId.empty() || login_.gsToken.empty()) return -1;
     auto r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", url("/v1/waittime/" + titleId)));
     auto j = json::parse(r.body);
     if (!r.ok() || !j) return -1;
-    const auto& est = (*j)["estimatedTotalWaitTimeInSeconds"];
-    if (est.isNumber()) return static_cast<int>(est.asInt(-1));
-    const auto& estProv = (*j)["estimatedProvisioningTimeInSeconds"];
-    if (estProv.isNumber()) return static_cast<int>(estProv.asInt(-1));
-    return -1;
+    return static_cast<int>((*j)["estimatedTotalWaitTimeInSeconds"].asInt(-1));
 }
 
 bool GssvClient::connect(const std::string& msaTransferToken, std::string& err) {
-    if (sessionPath_.empty()) {
-        err = "no active session";
-        return false;
-    }
     json::Value body = json::Value::object();
     body.set("userToken", msaTransferToken);
     auto r = net::perform(authed(resolution_, previewFeatures_, login_, "POST", sessionUrl("/connect"), body.dump()));
@@ -574,18 +605,37 @@ bool GssvClient::connect(const std::string& msaTransferToken, std::string& err) 
 }
 
 bool GssvClient::sendSdpOffer(const std::string& sdp, std::string& err) {
-    if (sessionPath_.empty()) {
-        err = "no active session";
-        return false;
-    }
+    auto ver = [](int lo, int hi) {
+        json::Value v = json::Value::object();
+        v.set("minVersion", lo);
+        v.set("maxVersion", hi);
+        return v;
+    };
+    json::Value chatCfg = json::Value::object();
+    chatCfg.set("bytesPerSample", 2);
+    chatCfg.set("expectedClipDurationMs", 20);
+    json::Value fmt = json::Value::object();
+    fmt.set("codec", "opus");
+    fmt.set("container", "webm");
+    chatCfg.set("format", fmt);
+    chatCfg.set("numChannels", 1);
+    chatCfg.set("sampleFrequencyHz", 24000);
+
+    json::Value cfg = json::Value::object();
+    cfg.set("chatConfiguration", chatCfg);
+    cfg.set("chat", ver(1, 1));
+    cfg.set("control", ver(1, 3));
+    cfg.set("input", ver(1, 9));
+    cfg.set("message", ver(1, 1));
+
     json::Value body = json::Value::object();
     body.set("messageType", "offer");
     body.set("sdp", sdp);
-    body.set("configuration", json::Value::object());
-    auto r = net::perform(
-        authed(resolution_, previewFeatures_, login_, "POST", sessionUrl("/configuration/sdp"), body.dump()));
+    body.set("requestId", "1");
+    body.set("configuration", cfg);
+    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "POST", sessionUrl("/sdp"), body.dump()));
     if (!r.ok()) {
-        err = "send SDP offer failed: " + describe(r);
+        err = "SDP offer failed: " + describe(r);
         return false;
     }
     return true;
@@ -593,49 +643,38 @@ bool GssvClient::sendSdpOffer(const std::string& sdp, std::string& err) {
 
 bool GssvClient::pollSdpAnswer(std::string& answer, std::string& err) {
     answer.clear();
-    if (sessionPath_.empty()) {
-        err = "no active session";
-        return false;
-    }
-    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", sessionUrl("/configuration/sdp")));
-    if (r.status == 204 || r.body.empty()) return true;
-    if (!r.ok()) {
-        err = "poll SDP answer failed: " + describe(r);
-        return false;
-    }
+    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", sessionUrl("/sdp")));
+    if (r.status == 204) return true;  // not ready yet
     auto j = json::parse(r.body);
-    if (!j) return true;
+    if (!r.ok() || !j) {
+        err = "SDP answer failed: " + describe(r);
+        return false;
+    }
     auto payload = exchangePayload(*j);
     if (!payload) return true;
-    const auto& sdpResp = (*payload)["sdpResponse"];
-    if (sdpResp.isObject()) {
-        answer = sdpResp["sdp"].str();
-    } else if (payload->isObject()) {
-        answer = (*payload)["sdp"].str();
+    if ((*payload)["status"].str("success") != "success") {
+        err = "SDP negotiation rejected: " + errorFields(payload->dump());
+        return false;
     }
+    answer = (*payload)["sdp"].str();
     return true;
 }
 
 bool GssvClient::sendIceCandidates(const std::vector<IceCandidate>& candidates, std::string& err) {
-    if (sessionPath_.empty()) {
-        err = "no active session";
-        return false;
-    }
-    json::Value arr = json::Value::array();
+    json::Value list = json::Value::array();
     for (const auto& c : candidates) {
-        json::Value item = json::Value::object();
-        item.set("candidate", c.candidate);
-        item.set("sdpMid", c.sdpMid);
-        item.set("sdpMLineIndex", c.sdpMLineIndex);
-        arr.push(std::move(item));
+        json::Value v = json::Value::object();
+        v.set("candidate", c.candidate);
+        v.set("sdpMid", c.sdpMid);
+        v.set("sdpMLineIndex", c.sdpMLineIndex);
+        list.push(v);
     }
     json::Value body = json::Value::object();
     body.set("messageType", "iceCandidate");
-    body.set("candidate", arr.dump());
-    auto r = net::perform(
-        authed(resolution_, previewFeatures_, login_, "POST", sessionUrl("/configuration/ice"), body.dump()));
+    body.set("candidate", list);
+    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "POST", sessionUrl("/ice"), body.dump()));
     if (!r.ok()) {
-        err = "send ICE candidates failed: " + describe(r);
+        err = "ICE upload failed: " + describe(r);
         return false;
     }
     return true;
@@ -643,41 +682,29 @@ bool GssvClient::sendIceCandidates(const std::vector<IceCandidate>& candidates, 
 
 bool GssvClient::pollIceCandidates(std::vector<IceCandidate>& out, std::string& err) {
     out.clear();
-    if (sessionPath_.empty()) {
-        err = "no active session";
-        return false;
-    }
-    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", sessionUrl("/configuration/ice")));
-    if (r.status == 204 || r.body.empty()) return true;
-    if (!r.ok()) {
-        err = "poll ICE candidates failed: " + describe(r);
-        return false;
-    }
+    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "GET", sessionUrl("/ice")));
+    if (r.status == 204) return true;
     auto j = json::parse(r.body);
-    if (!j) return true;
+    if (!r.ok() || !j) {
+        err = "ICE poll failed: " + describe(r);
+        return false;
+    }
     auto payload = exchangePayload(*j);
     if (!payload) return true;
-    const auto& list = payload->isArray() ? *payload : (*payload)["candidates"];
-    for (const auto& item : list.items()) {
-        IceCandidate c;
-        if (item.isString()) {
-            c.candidate = item.str();
-        } else {
-            c.candidate = item["candidate"].str();
-            c.sdpMid = item["sdpMid"].str();
-            c.sdpMLineIndex = static_cast<int>(item["sdpMLineIndex"].asInt(0));
-        }
-        if (!c.candidate.empty()) out.push_back(std::move(c));
+    for (const auto& c : payload->items()) {
+        IceCandidate ic;
+        ic.candidate = c["candidate"].str();
+        ic.sdpMid = c["sdpMid"].str();
+        ic.sdpMLineIndex = static_cast<int>(c["sdpMLineIndex"].asInt());
+        if (!ic.candidate.empty()) out.push_back(std::move(ic));
     }
     return true;
 }
 
 bool GssvClient::keepalive(std::string& err) {
-    if (sessionPath_.empty()) {
-        err = "no active session";
-        return false;
-    }
-    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "POST", sessionUrl("/keepalive")));
+    auto req = authed(resolution_, previewFeatures_, login_, "POST", sessionUrl("/keepalive"));
+    req.timeoutMs = 5000;
+    auto r = net::perform(req);
     if (!r.ok()) {
         err = "keepalive failed: " + describe(r);
         return false;
@@ -687,8 +714,10 @@ bool GssvClient::keepalive(std::string& err) {
 
 void GssvClient::stopSession() {
     if (sessionPath_.empty()) return;
-    auto r = net::perform(authed(resolution_, previewFeatures_, login_, "DELETE", sessionUrl("")));
-    if (!r.ok()) XC_LOGW("stopSession: %s", describe(r).c_str());
+    auto req = authed(resolution_, previewFeatures_, login_, "DELETE", sessionUrl(""));
+    req.timeoutMs = 3000;
+    auto r = net::perform(req);
+    XC_LOGI("session stopped (%s)", r.ok() ? "ok" : describe(r).c_str());
     sessionPath_.clear();
 }
 

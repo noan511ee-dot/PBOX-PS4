@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 #include "ui/app_ui_internal.h"
+#include "app/library.h"
 
 namespace xc::ui {
+
+std::string loginCountryName(const std::string& country) {
+    static const std::pair<const char*, Str> kNames[] = {
+        {"br", Str::CountryBR}, {"jp", Str::CountryJP}, {"kr", Str::CountryKR}, {"pl", Str::CountryPL}, {"us", Str::CountryUS}};
+    for (const auto& [code, name] : kNames)
+        if (country == code) return tr(name);
+    return {};
+}
 
 std::vector<SettingsRowPos> visibleSettingsRows(const UiCaps& caps) {
     return filterRows(kSettingsOrder, kSettingsGroupStart, [&](int row) {
@@ -10,10 +19,11 @@ std::vector<SettingsRowPos> visibleSettingsRows(const UiCaps& caps) {
         case 4: return caps.triggerRumble || caps.adaptiveTriggers;  // trigger vibration and its tester
         case 21: return caps.triggerRumble || caps.adaptiveTriggers; // audio-to-haptics
         case 6: return caps.lightBar;
-        case 9: return caps.highRefresh;
+        case 9: return true;  // Keep the Off/On output-pacing preference visible on 60 Hz devices too.
         case 13: return caps.desktopWindow;
         case 15: return caps.gyro;
         case 25: return caps.console;
+        case 26: return false;  // Xbox account management lives in the Home navigation now.
         default: return true;
         }
     });
@@ -104,14 +114,37 @@ AppUi::AppUi(const Fonts& fonts, ImageCache& images) : fonts_(fonts), images_(im
 void AppUi::showSplash(const std::string& status) {
     std::lock_guard<std::mutex> lock(mutex_);
     screen_ = Screen::Splash;
+    accountManagerOpen_ = false;
+    startupAccountChooser_ = false;
+    removeAccountConfirmOpen_ = false;
     status_ = status;
     splashSince_ = 0;
+    dirty_ = true;
+}
+
+void AppUi::showAccountChooser() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    screen_ = Screen::Splash;
+    status_ = tr(Str::AccountChooserTitle);
+    splashSince_ = 0;
+    openAccountManager();
+    startupAccountChooser_ = true;
+    int selected = 0; // Add new is the only item on first run.
+    for (size_t i = 0; i < accounts_.size(); ++i) {
+        if (accounts_[i].id == activeAccountId_) {
+            selected = static_cast<int>(i) + 1;
+            break;
+        }
+    }
+    focusAccountManagerItem(selected);
     dirty_ = true;
 }
 
 void AppUi::showSignIn(const std::string& code, const std::string& url) {
     std::lock_guard<std::mutex> lock(mutex_);
     screen_ = Screen::SignIn;
+    accountManagerOpen_ = false;
+    startupAccountChooser_ = false;
     code_ = code;
     codeUrl_ = url;
     dirty_ = true;
@@ -159,6 +192,13 @@ void AppUi::setSubscription(const std::string& plan) {
     dirty_ = true;
 }
 
+void AppUi::setAccounts(std::vector<XboxAccountChoice> accounts, const std::string& activeId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    accounts_ = std::move(accounts);
+    activeAccountId_ = activeId;
+    dirty_ = true;
+}
+
 void AppUi::setMembership(bool member) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!subscription_.empty() && subscription_ != "GamePass") return;  // the plan is known
@@ -176,13 +216,27 @@ bool AppUi::isFreeAccount() const {
 }
 
 bool AppUi::isEffectivePlayableLocked(const GameTile& t) const {
+    // Do not make the local catalog's plan/playable snapshot authoritative for
+    // an Xbox-confirmed purchase. Xbox validates cloud hours, title eligibility,
+    // account and device when startSession is requested; this only lets the user
+    // make that request. Keep editions isolated through isAcquired().
+    const bool acquired = isAcquired(t);
+    if (acquired) return true;
     if (!t.playable) return false;
     if (!isFreeAccountLocked()) return true;
-    return isFreeGame(t) || isAcquired(t);
+    return isFreeGame(t);
 }
 
 bool AppUi::isEffectivePlayable(const GameTile& t) const {
     std::lock_guard<std::mutex> lock(mutex_);
+    return isEffectivePlayableLocked(t);
+}
+
+bool AppUi::canAttemptLaunchLocked(const GameTile& t) const {
+    // Do not show a misleading Play action for a title this account does not
+    // own and cannot access through its current subscription/free entitlement.
+    // An Xbox-confirmed purchase remains launchable; Xbox still validates
+    // cloud hours, title eligibility, account and device at startSession.
     return isEffectivePlayableLocked(t);
 }
 
@@ -204,9 +258,12 @@ void AppUi::setRowsLocked(std::vector<GameRow> rows) {
     std::string focusedRowTitle;
     for (size_t r = 0; r < rows_.size(); ++r) {
         const auto& tiles = rows_[r].tiles;
-        int col = focusCol_[r];
-        kept[rows_[r].title] = {col < static_cast<int>(tiles.size()) ? tiles[static_cast<size_t>(col)].productId : "",
-                                rowScroll_[r]};
+        const int col = r < focusCol_.size() ? focusCol_[r] : -1;
+        const Anim scroll = r < rowScroll_.size() ? rowScroll_[r] : Anim{};
+        const std::string product = col >= 0 && col < static_cast<int>(tiles.size())
+                                        ? tiles[static_cast<size_t>(col)].productId
+                                        : std::string{};
+        kept[rows_[r].title] = {product, scroll};
         if (static_cast<int>(r) == focusRow_) focusedRowTitle = rows_[r].title;
     }
     bool first = rows_.empty();
@@ -273,8 +330,11 @@ void AppUi::rebuild(bool keepPosition) {
     int oldStarts[3] = {0, static_cast<int>(owned_.size()), static_cast<int>(owned_.size() + purchasable_.size())};
     int oldSection = gridFocus_ >= oldStarts[2] ? 2 : gridFocus_ >= oldStarts[1] ? 1 : 0;
     int oldOffset = gridFocus_ - oldStarts[oldSection];
-    std::string oldRowTitle = focusRow_ < static_cast<int>(rows_.size()) ? rows_[static_cast<size_t>(focusRow_)].title : "";
-    int oldCol = focusRow_ < static_cast<int>(focusCol_.size()) ? focusCol_[static_cast<size_t>(focusRow_)] : 0;
+    const bool oldRowValid = focusRow_ >= 0 && focusRow_ < static_cast<int>(rows_.size());
+    std::string oldRowTitle = oldRowValid ? rows_[static_cast<size_t>(focusRow_)].title : "";
+    int oldCol = oldRowValid && static_cast<size_t>(focusRow_) < focusCol_.size()
+                     ? focusCol_[static_cast<size_t>(focusRow_)]
+                     : 0;
     auto visible = [&](const std::vector<GameTile>& in) {
         std::vector<GameTile> out;
         out.reserve(in.size());
@@ -343,6 +403,28 @@ void AppUi::rebuild(bool keepPosition) {
         }
     }
     owned_ = sorted(visible(allOwned_));
+    // Add plan-eligible Game Pass games to My games without mutating the
+    // purchased-entitlement source (allOwned_). They remain subscription
+    // access, never permanent purchase ownership.
+    std::set<std::string> ownedProducts, ownedTitles, ownedXboxTitles;
+    for (const auto& t : allOwned_) {
+        if (!t.productId.empty()) ownedProducts.insert(t.productId);
+        if (!t.titleId.empty()) ownedTitles.insert(t.titleId);
+        if (!t.xboxTitleId.empty()) ownedXboxTitles.insert(t.xboxTitleId);
+    }
+    std::set<std::string> passProducts, passTitles, passXboxTitles;
+    for (const auto& source : gamePassPool_) {
+        if (!source.playable || source.freeInStore || source.productId.empty() || hidden_.count(source.productId)) continue;
+        if (ownedProducts.count(source.productId) || (!source.titleId.empty() && ownedTitles.count(source.titleId)) ||
+            (!source.xboxTitleId.empty() && ownedXboxTitles.count(source.xboxTitleId))) continue;
+        if (!passProducts.insert(source.productId).second) continue;
+        if ((!source.titleId.empty() && !passTitles.insert(source.titleId).second) ||
+            (!source.xboxTitleId.empty() && !passXboxTitles.insert(source.xboxTitleId).second)) continue;
+        GameTile included = source;
+        included.gamePassIncluded = true;
+        owned_.push_back(std::move(included));
+    }
+    if (librarySort_ != LibrarySort::Recent) owned_ = sorted(std::move(owned_));
     purchasable_ = sorted(visible(allPurchasable_));
     std::stable_partition(purchasable_.begin(), purchasable_.end(), [&](const GameTile& t) {
         return wishlist_.count(t.productId) > 0;
@@ -388,7 +470,7 @@ void AppUi::rebuild(bool keepPosition) {
         for (size_t r = 0; r < rows_.size(); ++r)
             if (rows_[r].title == oldRowTitle) {
                 focusRow_ = static_cast<int>(r);
-                focusCol_[r] = std::min(oldCol, static_cast<int>(rows_[r].tiles.size()) - 1);
+                focusCol_[r] = std::clamp(oldCol, 0, static_cast<int>(rows_[r].tiles.size()) - 1);
             }
         retarget();
     } else {
@@ -398,7 +480,113 @@ void AppUi::rebuild(bool keepPosition) {
     }
     if (searching_) runSearch(true);
     refreshDetail();
+    rebuildDashboardTiles(true);
     dirty_ = true;
+}
+
+void AppUi::rebuildDashboardTiles(bool keepFocus) {
+    // Caller holds mutex_. Reuse the library's existing, account-scoped feeds;
+    // no second persistence path or duplicate recent/friend cache is created.
+    std::string keepId;
+    if (keepFocus && dashboardFocus_ >= 0 && dashboardFocus_ < static_cast<int>(dashboardTiles_.size()))
+        keepId = dashboardTiles_[static_cast<size_t>(dashboardFocus_)].productId;
+
+    std::vector<GameTile> source;
+    auto copy = [&](const std::vector<GameTile>& list) { source.insert(source.end(), list.begin(), list.end()); };
+    if (dashboardPage_ == 2 || dashboardPage_ == 3) {
+        const std::string wanted = tr(dashboardPage_ == 2 ? Str::FriendsPlayingNow : Str::JumpBackIn);
+        auto it = std::find_if(rows_.begin(), rows_.end(), [&](const GameRow& row) { return row.title == wanted; });
+        if (it != rows_.end()) source = it->tiles;
+        if (dashboardPage_ == 3 && source.empty()) source = owned_;  // account's synced list is recent-first
+    } else if (dashboardPage_ == 0) {
+        if (dashboardFilter_ == 1) copy(allOwned_);
+        else if (dashboardFilter_ == 2 || dashboardFilter_ == 3) copy(gamePassPool_);
+        else copy(owned_);  // permanent ownership plus titles included by the current plan
+    } else {
+        if (!libraryPool_.empty()) copy(libraryPool_);
+        else {
+            for (const auto& row : allRows_) copy(row.tiles);
+            if (source.empty()) { copy(allOwned_); copy(allPurchasable_); }
+        }
+        if (dashboardFilter_ == 1) {
+            std::unordered_set<std::string> ownedIds;
+            for (const auto& tile : allOwned_) if (!tile.productId.empty()) ownedIds.insert(tile.productId);
+            source.erase(std::remove_if(source.begin(), source.end(), [&](const GameTile& tile) {
+                return tile.productId.empty() || !ownedIds.count(tile.productId);
+            }), source.end());
+        } else if (dashboardFilter_ == 2 || dashboardFilter_ == 3) {
+            std::unordered_set<std::string> passIds;
+            for (const auto& tile : gamePassPool_) if (!tile.productId.empty()) passIds.insert(tile.productId);
+            source.erase(std::remove_if(source.begin(), source.end(), [&](const GameTile& tile) {
+                if (tile.productId.empty() || !passIds.count(tile.productId)) return true;
+                if (dashboardFilter_ != 3) return false;
+                const std::string publisher = fold(tile.publisher);
+                return publisher.find("electronic arts") == std::string::npos &&
+                       publisher.find("ea sports") == std::string::npos &&
+                       publisher != "ea" && publisher.find("ea ") != 0;
+            }), source.end());
+        }
+    }
+
+    if (dashboardPage_ == 0 && dashboardFilter_ == 3) {
+        source.erase(std::remove_if(source.begin(), source.end(), [](const GameTile& tile) {
+            const std::string publisher = fold(tile.publisher);
+            return publisher.find("electronic arts") == std::string::npos &&
+                   publisher.find("ea sports") == std::string::npos && publisher != "ea" &&
+                   publisher.find("ea ") != 0;
+        }), source.end());
+    }
+    if (dashboardFilter_ == 2 || dashboardFilter_ == 3) {
+        // Keep the Game Pass source authoritative, while preferring the richer
+        // tile already present in the full library where its ids match.
+        std::unordered_map<std::string, const GameTile*> libraryByProduct;
+        libraryByProduct.reserve(libraryPool_.size());
+        for (const auto& candidate : libraryPool_)
+            if (!candidate.productId.empty()) libraryByProduct.emplace(candidate.productId, &candidate);
+        for (auto& tile : source) {
+            auto it = tile.productId.empty() ? libraryByProduct.end() : libraryByProduct.find(tile.productId);
+            if (it != libraryByProduct.end()) {
+                GameTile merged = *it->second;
+                merged.gamePassCatalogMember = true;
+                merged.gamePassIncluded = tile.gamePassIncluded;
+                if (merged.playable != tile.playable) merged.playable = tile.playable;
+                tile = std::move(merged);
+            }
+        }
+    }
+
+    std::unordered_set<std::string> seen;
+    std::vector<GameTile> unique;
+    unique.reserve(source.size());
+    for (auto& tile : source) {
+        const std::string key = !tile.productId.empty() ? tile.productId : tile.titleId;
+        if (key.empty() || !seen.insert(key).second) continue;
+        unique.push_back(std::move(tile));
+    }
+    if (dashboardPage_ <= 1 && librarySort_ != LibrarySort::Recent) {
+        std::stable_sort(unique.begin(), unique.end(), [&](const GameTile& a, const GameTile& b) {
+            if (librarySort_ == LibrarySort::Console) {
+                const int ar = consoleRank(a.platform), br = consoleRank(b.platform);
+                if (ar != br) return ar < br;
+            }
+            return fold(a.name) < fold(b.name);
+        });
+    }
+    dashboardTiles_ = std::move(unique);
+    dashboardFocus_ = 0;
+    if (!keepId.empty()) {
+        auto it = std::find_if(dashboardTiles_.begin(), dashboardTiles_.end(), [&](const GameTile& tile) {
+            return tile.productId == keepId;
+        });
+        if (it != dashboardTiles_.end()) dashboardFocus_ = static_cast<int>(it - dashboardTiles_.begin());
+    }
+    dashboardFocus_ = std::clamp(dashboardFocus_, 0, std::max(0, static_cast<int>(dashboardTiles_.size()) - 1));
+    constexpr int kPitchY = 304, kVisibleBelowTop = kH - 298 - 88;
+    const int totalRows = (static_cast<int>(dashboardTiles_.size()) + kLibraryCols - 1) / kLibraryCols;
+    const int maxScroll = std::max(0, totalRows * kPitchY - kVisibleBelowTop);
+    dashboardScroll_.target = std::clamp(std::max(0, dashboardFocus_ / kLibraryCols - 1) * kPitchY, 0, maxScroll);
+    if (!keepFocus) dashboardScroll_.value = dashboardScroll_.target;
+    dashboardToolbarFocus_ = -1;
 }
 
 void AppUi::setAllow1440(bool on) {
@@ -482,6 +670,12 @@ bool AppUi::trophySyncing() const {
     return trophySyncing_;
 }
 
+bool AppUi::recentlyNavigated(uint64_t nowMs, uint64_t quietMs) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return lastHomeNavigationMs_ != 0 && nowMs >= lastHomeNavigationMs_ &&
+           nowMs - lastHomeNavigationMs_ < quietMs;
+}
+
 void AppUi::prefsEvent(UiEvent& ev) const {
     // Caller holds mutex_.
     ev.action = Action::PrefsChanged;
@@ -521,12 +715,23 @@ void AppUi::toggleFavorite(const GameTile& tile, UiEvent& ev) {
 
 bool AppUi::isAcquired(const GameTile& t) const {
     if (!t.productId.empty()) {
+        const auto gtaEdition = app::canonicalGtaViProductId(t.productId);
         for (const auto& o : allOwned_)
-            if (o.productId == t.productId) return true;
+            if (o.productId == t.productId ||
+                (!gtaEdition.empty() && app::canonicalGtaViProductId(o.productId) == gtaEdition))
+                return true;
     }
+    // GTA VI Standard and Ultimate share a cloud title ID, but they are
+    // different Xbox products. Never infer ownership of one edition from the
+    // shared title ID; the account's product ID must match.
+    if (app::isGtaViEditionProductId(t.productId)) return false;
     if (!t.titleId.empty()) {
         for (const auto& o : allOwned_)
             if (o.titleId == t.titleId) return true;
+    }
+    if (!t.xboxTitleId.empty()) {
+        for (const auto& o : allOwned_)
+            if (o.xboxTitleId == t.xboxTitleId) return true;
     }
     return false;
 }
@@ -653,7 +858,8 @@ std::string AppUi::detailWanted(uint64_t nowMs) {
 
 std::string AppUi::heroWanted(uint64_t nowMs) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (screen_ != Screen::Home || searching_ || tab_ != Tab::GamePass) return {};
+    const bool dashboard = dashboardPage_ >= 0 && dashboardPage_ < 4;
+    if (screen_ != Screen::Home || searching_ || (!dashboard && tab_ != Tab::GamePass)) return {};
     const GameTile* focus = focusedTile();
     if (!focus || !focus->heroUrl.empty()) return {};
 
@@ -935,9 +1141,13 @@ std::vector<std::pair<std::string, PriceInfo>> AppUi::searchResults(size_t max) 
 
 std::string AppUi::focusDescription() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (tab_ == Tab::GamePass)
+    if (tab_ == Tab::GamePass) {
+        const int col = focusRow_ >= 0 && static_cast<size_t>(focusRow_) < focusCol_.size()
+                            ? focusCol_[static_cast<size_t>(focusRow_)]
+                            : 0;
         return "Game Pass row " + std::to_string(focusRow_) + " card " +
-               std::to_string(focusCol_.empty() ? 0 : focusCol_[static_cast<size_t>(focusRow_)]);
+               std::to_string(col);
+    }
     if (tab_ == Tab::Library) {
         const LibraryLayout& L = libraryLayout();
         int f = gridFocus_;
@@ -951,7 +1161,12 @@ std::string AppUi::focusDescription() const {
 void AppUi::showTab(Tab t) {
     std::lock_guard<std::mutex> lock(mutex_);
     tab_ = t;
+    // This public helper is used by the legacy autoplay tests to exercise the
+    // original Game Pass / Library flows. Actual Home navigation goes through
+    // activateNav(), which selects the redesigned dashboard pages.
+    dashboardPage_ = t == Tab::Consoles ? 4 : -1;
     searching_ = false;
+    if (dashboardPage_ >= 0 && dashboardPage_ < 4) rebuildDashboardTiles(false);
     dirty_ = true;
 }
 
@@ -1081,6 +1296,8 @@ void AppUi::showHome(const std::string& toast) {
         syncHeroToRowsLocked(detail_.productId, detail_.titleId, detail_.heroUrl, detail_.description, detail_.publisher, detail_.categories);
     }
     screen_ = Screen::Home;
+    accountManagerOpen_ = false;
+    startupAccountChooser_ = false;
     if (!caps_.console && !toast.empty()) {
         toast_ = toast;
         toastUntil_ = 0;  // set on first render
@@ -1282,6 +1499,7 @@ NetworkTestState AppUi::networkTestState() const {
 void AppUi::offerUpdate(const std::string& notes) {
     std::lock_guard<std::mutex> lock(mutex_);
     updatePrompt_ = true;
+    updateManual_ = !caps_.selfUpdate;
     showingUpdateNotes_ = false;
     updateNotesScroll_ = 0;
     promptFocus_ = 0;
@@ -1433,6 +1651,7 @@ void AppUi::setCaps(const UiCaps& caps) {
     // focus goes to the row after it, and what the row had open closes.
     const auto rows = visibleSettingsRows(caps_);
     auto shown = [&](int row) {
+        if (row == 26) return true;  // Account is now a real Settings category.
         return std::any_of(rows.begin(), rows.end(), [&](const SettingsRowPos& r) { return r.row == row; });
     };
     if (!shown(settingsRow_)) {
@@ -1444,6 +1663,8 @@ void AppUi::setCaps(const UiCaps& caps) {
         for (int i = pos; i >= 0 && next < 0; --i)
             if (shown(kSettingsOrder[i])) next = kSettingsOrder[i];
         settingsRow_ = next < 0 ? 0 : next;  // the language row is always there
+        settingsSidebarFocus_ = false;
+        settingsGridScrollRow_ = 0;
         dropdownOpen_ = pickerOpen_ = false;
         if (tester_ == Tester::Triggers && !gameSettingsOpen_) tester_ = Tester::None, settings_ = testerBackup_;
     }
@@ -1466,7 +1687,12 @@ const char* AppUi::loginCountryOffText() const {
 }
 
 const GameTile* AppUi::focusedTile() const {
+    if (screen_ == Screen::Home && !searching_ && dashboardPage_ >= 0 && dashboardPage_ < 4) {
+        if (dashboardFocus_ < 0 || dashboardFocus_ >= static_cast<int>(dashboardTiles_.size())) return nullptr;
+        return &dashboardTiles_[static_cast<size_t>(dashboardFocus_)];
+    }
     if (focusRow_ < 0 || focusRow_ >= static_cast<int>(rows_.size())) return nullptr;
+    if (static_cast<size_t>(focusRow_) >= focusCol_.size()) return nullptr;
     const auto& row = rows_[static_cast<size_t>(focusRow_)];
     int col = focusCol_[static_cast<size_t>(focusRow_)];
     if (col < 0 || col >= static_cast<int>(row.tiles.size())) return nullptr;
@@ -1475,6 +1701,7 @@ const GameTile* AppUi::focusedTile() const {
 
 void AppUi::retarget() {
     if (focusRow_ < 0 || focusRow_ >= static_cast<int>(rows_.size())) return;
+    if (static_cast<size_t>(focusRow_) >= focusCol_.size() || static_cast<size_t>(focusRow_) >= rowScroll_.size()) return;
     const GameRow& curRow = rows_[static_cast<size_t>(focusRow_)];
 
     if (curRow.isGrid) {
@@ -1485,10 +1712,12 @@ void AppUi::retarget() {
         rowScroll_[static_cast<size_t>(focusRow_)].target = static_cast<float>(std::max(0, gridRow - 1) * kGridPitchY);
     } else {
         rowY_.target = static_cast<float>(focusRow_);
-        const float span = kW - 2 * kMargin - kCard;
         for (size_t r = 0; r < rows_.size(); ++r) {
             if (rows_[r].isGrid) continue;
-            float left = static_cast<float>(focusCol_[r] * kCardPitch);
+            // The first row's focused tile is larger: it needs that much room at the right.
+            const float span = static_cast<float>(kW - kHomeContentX - kMargin - (r == 0 ? kHomeFocus : kHomeSecondaryW));
+            if (r >= focusCol_.size() || r >= rowScroll_.size()) continue;
+            float left = static_cast<float>(focusCol_[r] * homePitch(static_cast<int>(r)));
             Anim& a = rowScroll_[r];
             if (left - a.target > span) a.target = left - span;
             if (left < a.target) a.target = left;

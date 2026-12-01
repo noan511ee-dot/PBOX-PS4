@@ -39,6 +39,7 @@ private:
     AVPacket* packet_ = nullptr;
     int64_t pts_ = 0;
     size_t frameSamples_ = kFrameSize;
+    size_t subframe_ = 120;  // samples per send to the encoder (its frame_size)
 };
 
 }  // namespace xc::media

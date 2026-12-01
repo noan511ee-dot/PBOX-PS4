@@ -13,7 +13,10 @@
 #include "app/app_state.h"
 #include "app/autoplay.h"
 #include "app/crash_guard.h"
+#include "app/intro_video.h"
 #include "app/library.h"
+#include "app/local_pin.h"
+#include "app/presence.h"
 #include "app/report.h"
 #include "app/settings.h"
 #include "app/shell.h"
@@ -21,6 +24,7 @@
 #include "app/stream_screen.h"
 #include "app/web_server.h"
 #include "app/worker_internal.h"
+#include "auth/account_store.h"
 #include "display/display.h"
 #include "input/controller.h"
 #include "input/input_ext.h"
@@ -142,6 +146,96 @@ bool saveSettings(const ui::SettingsChoice& choice) {
     return languageChanged;
 }
 
+std::string localPinPath() { return platform::dataDir() + "/local_pin.json"; }
+
+void wipeSecret(std::string& value) {
+    volatile char* p = value.empty() ? nullptr : value.data();
+    for (size_t i = 0; i < value.size(); ++i) p[i] = 0;
+    value.clear();
+}
+
+bool promptLocalPin(ui::Str prompt, std::string& pin) {
+    if (!platform::systemKeyboardAvailable() ||
+        !platform::openSystemKeyboard(ui::tr(prompt), "", localpin::kMaxDigits, platform::KeyboardKind::Number)) {
+        if (g_ui) g_ui->showToast(ui::tr(ui::Str::PinKeyboardUnavailable));
+        return false;
+    }
+    for (;;) {
+        std::string value;
+        const auto state = platform::pollSystemKeyboard(value);
+        if (state == platform::KeyboardStatus::Accepted) {
+            pin = std::move(value);
+            return true;
+        }
+        if (state == platform::KeyboardStatus::Cancelled || state == platform::KeyboardStatus::Closed) return false;
+        shell::pumpEvents();
+        platform::sleepMs(50);
+    }
+}
+
+bool requireLocalPin() {
+    const std::string path = localPinPath();
+    if (!localpin::enabled(path)) return true;
+    if (g_ui) g_ui->showSplash(ui::tr(ui::Str::PinEnterCurrent));
+    unsigned failures = 0;
+    for (;;) {
+        std::string entered;
+        if (!promptLocalPin(ui::Str::PinEnterCurrent, entered)) return false;
+        const bool correct = localpin::verify(path, entered);
+        wipeSecret(entered);
+        if (correct) return true;
+        if (g_ui) g_ui->showToast(ui::tr(ui::Str::PinWrong));
+        ++failures;
+        const uint32_t delay = std::min<uint32_t>(30000, 500u << std::min<unsigned>(failures - 1, 6));
+        const uint64_t deadline = platform::nowMs() + delay;
+        while (platform::nowMs() < deadline) {
+            shell::pumpEvents();
+            platform::sleepMs(50);
+        }
+    }
+}
+
+void manageLocalPin(const std::string& operation) {
+    const std::string path = localPinPath();
+    const bool hasPin = localpin::enabled(path);
+    if (hasPin) {
+        std::string current;
+        if (!promptLocalPin(ui::Str::PinEnterCurrent, current)) return;
+        const bool correct = localpin::verify(path, current);
+        wipeSecret(current);
+        if (!correct) {
+            if (g_ui) g_ui->showToast(ui::tr(ui::Str::PinWrong));
+            return;
+        }
+    }
+    if (operation == "remove") {
+        const bool removed = !hasPin || localpin::clear(path);
+        if (g_ui) g_ui->showToast(ui::tr(removed ? ui::Str::PinRemoved : ui::Str::PinStorageFailed));
+        return;
+    }
+    std::string pin, confirmation;
+    if (!promptLocalPin(ui::Str::PinEnterNew, pin)) return;
+    if (!localpin::validPin(pin)) {
+        wipeSecret(pin);
+        if (g_ui) g_ui->showToast(ui::tr(ui::Str::PinInvalid));
+        return;
+    }
+    if (!promptLocalPin(ui::Str::PinConfirmNew, confirmation)) {
+        wipeSecret(pin);
+        return;
+    }
+    if (pin != confirmation) {
+        wipeSecret(pin);
+        wipeSecret(confirmation);
+        if (g_ui) g_ui->showToast(ui::tr(ui::Str::PinMismatch));
+        return;
+    }
+    const bool saved = localpin::set(path, pin);
+    wipeSecret(pin);
+    wipeSecret(confirmation);
+    if (g_ui) g_ui->showToast(ui::tr(saved ? ui::Str::PinSaved : ui::Str::PinStorageFailed));
+}
+
 
 // --- Input ---------------------------------------------------------------------
 
@@ -201,6 +295,9 @@ struct Core {
     std::optional<ui::Canvas> canvas;           // made once the UI has its settings
     std::optional<StreamScreen> streamScreen;   // the game's menu and what is laid over it; made once the worker runs
     input::ControllerState prev{}, pad{};
+    app::IntroVideo intro_;          // the start-up clip, played before the menus
+    bool introTried_ = false;        // started (or ruled out) once, on the first pass
+    bool introBtnBefore_ = true;     // a button was held at the last pass (a press skips the clip)
     bool appMenuKeyBefore = false, homeKeyBefore = false;  // F12 / Home held at the last pass
     uint8_t mouseButtonsBefore = 0;      // the mouse buttons at the last pass (a press chooses a key)
     std::vector<uint8_t> swallowedKeys;  // keys pressed to be chosen, kept from the screens until let go
@@ -341,6 +438,7 @@ bool coreStartup() {
         imageBudget, platform::dataDir() + "/imgcache");
     g_ui = std::make_unique<ui::AppUi>(fonts, *g_images);
     g_ui->showSplash(ui::tr(ui::Str::SigningIn));
+    if (!requireLocalPin()) return false;
     startPriceLoop();
     trophy::setTrophyContextProvider([](trophy::TrophySyncContext& ctx) -> bool {
         {
@@ -680,8 +778,10 @@ bool coreStartup() {
             outFilters.set("language", g_ui->filterSelectedPublic(ui::AppUi::Filter::Language));
         },
         /*isStreaming=*/[]() -> bool {
-            return (g_ui && (g_ui->screen() == ui::Screen::Streaming || g_ui->screen() == ui::Screen::Launching)) ||
-                   (g_player && g_player->running());
+            if (g_ui && (g_ui->screen() == ui::Screen::Streaming || g_ui->screen() == ui::Screen::Launching))
+                return true;
+            std::lock_guard<std::mutex> playerLock(g_playerMutex);
+            return g_player && g_player->running();
         },
         /*injectGamepad=*/nullptr,
         /*getTelemetry=*/[](json::Value& stats) {
@@ -805,12 +905,11 @@ bool coreStartup() {
                                                                                 : ui::LibrarySort::Recent,
                        g_settings.favorites, g_settings.wishlist);
 
-        // Offline Cache / Instant-Resume: immediately load cached library before network
-        std::string cacheFile = platform::dataDir() + "/library_cache.json";
-        struct stat st;
-        if (::stat(cacheFile.c_str(), &st) != 0) {
-            cacheFile = platform::dataDir() + "/library.json";
-        }
+        // Offline Cache / Instant-Resume: isolate the initial catalog to the active account.
+        auth::AccountStore accounts(platform::dataDir() + "/accounts.json");
+        if (!accounts.load()) XC_LOGI("account index unavailable during instant-resume; using legacy cache");
+        const std::string activeId = accounts.activeId().empty() ? "legacy" : accounts.activeId();
+        const std::string cacheFile = auth::AccountStore::libraryCachePath(platform::dataDir(), activeId);
         auto initialLib = std::make_shared<Library>();
         initialLib->setCachePath(cacheFile);
         initialLib->setPlaytime(g_settings.titlePlaytime);
@@ -851,6 +950,7 @@ bool coreStartup() {
     } else {
         if (g_autoplay.badCa) XC_LOGI("AUTOPLAY END: missing CA bundle, built-in copy %s", net::usingBuiltinCa() ? "used" : "NOT used");
         if (g_autoplay.testCa) net::addTrustedCa(platform::dataDir() + "/test-ca.pem");
+        startPresenceReporter();
         startWorker();
     }
     g_core->streamScreen.emplace(fonts);
@@ -877,6 +977,20 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
         case ui::Action::SignOut:
             g_cancel = true;
             g_command = kSignOut;
+            break;
+        case ui::Action::SwitchAccount:
+        case ui::Action::RemoveAccount: {
+            {
+                std::lock_guard<std::mutex> lock(g_argMutex);
+                g_accountId = ev.accountId;
+            }
+            g_cancel = true;
+            g_command = ev.action == ui::Action::SwitchAccount ? kSwitchAccount : kRemoveAccount;
+            break;
+        }
+        case ui::Action::AddAccount:
+            g_cancel = true;
+            g_command = kAddAccount;
             break;
         case ui::Action::Retry: g_command = kSignIn; break;
         case ui::Action::ConsolesShown: {
@@ -917,6 +1031,9 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
             // Row titles and game details come from the catalog in the
             // chosen language.
             if (saveSettings(ev.settings)) g_command = kReloadLibrary;
+            break;
+        case ui::Action::ManagePin:
+            manageLocalPin(ev.accountId);
             break;
         case ui::Action::UpdateNow: {
             if (g_ui->screen() == ui::Screen::Settings) saveSettings(ev.settings);
@@ -1425,11 +1542,40 @@ bool Core::frame() {
     }
     streamScreen->idle();
 
-    if (g_ui->screen() == ui::Screen::Splash) {
-        // Discard controller navigation input while the loading/splash screen is active.
-        nav = ui::NavInput{};
+    // Start-up intro: before anything else on screen. The sign-in and the
+    // library load behind it, so the menus are ready when it ends.
+    if (!introTried_) {
+        introTried_ = true;
+        struct stat st;
+        const bool testing = ::stat((platform::dataDir() + "/autoplay.txt").c_str(), &st) == 0;
+        const bool disabled = ::stat((platform::dataDir() + "/no_intro").c_str(), &st) == 0;
+        bool animationEnabled, soundEnabled;
+        int animation;
+        {
+            std::lock_guard<std::mutex> lock(g_settingsMutex);
+            animationEnabled = g_settings.startupAnimationEnabled;
+            animation = g_settings.startupAnimation;
+            soundEnabled = g_settings.startupSound;
+        }
+        if (haveDisplay && !testing && !disabled && animationEnabled) {
+            if (intro_.start(platform::assetDir(), animation, soundEnabled)) introBtnBefore_ = true;
+        }
+    }
+    if (intro_.active()) {
+        const bool anyKey = std::any_of(kbm.keys.begin(), kbm.keys.end(), [](const input::KeyEvent& k) { return k.pressed; });
+        const bool held = pad.btnA || pad.btnB || pad.btnX || pad.btnY || pad.btnOptions || pad.btnTouchpad;
+        // A press that began before the clip (the button that launched the app)
+        // is not a skip: only a new one is.
+        if ((held && !introBtnBefore_) || anyKey) intro_.skip();
+        introBtnBefore_ = held;
+        if (intro_.active() && intro_.step(now)) return true;
+        g_ui->invalidate();  // the menus draw over the clip's last picture
+        prev = pad;
+        return true;
     }
 
+    // Ordinary Splash screens ignore navigation in AppUi; preserve it here
+    // because the startup account chooser also uses Screen::Splash.
     ui::UiEvent ev = g_ui->handle(nav);
     int strength, hz, resistance, profile = 0;
     bool pulses;
@@ -1493,6 +1639,7 @@ void coreShutdown() {
     stopWebServer();
     const uint64_t start = platform::nowMs();
     requestQuit();
+    stopPresenceReporter();
     trophy::stopTrophyThread(3000);
     bool workerDone = waitForWorker(5000);
     uint64_t spent = platform::nowMs() - start;

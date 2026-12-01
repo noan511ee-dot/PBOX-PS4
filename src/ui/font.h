@@ -15,6 +15,9 @@
 
 namespace xc::ui {
 
+// Arabic text as it is drawn left to right (joined letters, right-to-left words); other text unchanged.
+std::string shapeArabicText(std::string_view text);
+
 class Font {
 public:
     Font();

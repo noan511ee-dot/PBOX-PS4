@@ -3,6 +3,7 @@
 #include "stream/stream_session.h"
 
 #include "stream/h264_receiver.h"
+#include "stream/keepalive_policy.h"
 #include "stream/rtcp_reporter.h"
 
 #include "platform/platform.h"
@@ -112,10 +113,17 @@ struct StreamSession::Impl {
     std::atomic<bool> open{false};
     std::atomic<bool> resolutionPending{false};  // 1440: asked at the first video frame
     std::atomic<bool> closedNotified{false};
+    std::atomic<uint64_t> disconnectedAtMs{0};
     std::atomic<uint32_t> inputSequence{1};
     uint64_t lastKeepaliveMs = 0;
+    uint64_t keepaliveRetryAtMs = 0;  // tick-thread only; worker creation backoff
+    unsigned keepaliveStartFailures = 0;
     std::atomic<bool> keepaliveInFlight{false};
     platform::Thread keepaliveThread;
+    std::atomic<bool> rttProbeStop{false};
+    std::atomic<int> cachedRttMs{-1};
+    std::mutex rttProbeMutex;
+    platform::Thread rttProbeThread;
     uint64_t lastKeyframeMs = 0;
     VideoReceiveStats videoStats;
     std::shared_ptr<RtcpReporter> videoReporter;
@@ -130,8 +138,29 @@ struct StreamSession::Impl {
     std::atomic<int> otherInputReports{0};
     // Controllers: which slots are attached; what each sent last and when
     // (sendGamepad's thread). A pad that didn't change is sent again only
-    // every kPadRepeatMs, not at the input loop's rate.
-    static constexpr uint64_t kPadRepeatMs = 50;
+    // every kPadRepeatMs, not at the 250 Hz input loop's rate. A short
+    // 60 Hz repeat interval gives a held button/axis another chance after a
+    // lost unreliable data-channel packet without queueing stale states.
+    static constexpr uint64_t kPadRepeatMs = 16;
+    // 4G/5G tower handoffs and CGNAT rebindings routinely take a few
+    // seconds to settle on the same ICE candidate pair (no ICE restart is
+    // implemented here, so the only way back is that pair re-validating);
+    // widened from 10s so a normal cellular handoff isn't torn down as a
+    // hard connection failure. isIceRecovering() and tick() both key off it.
+    static constexpr uint64_t kIceDisconnectGraceMs = 15000;
+    // How long the picture may stay quiet before tick() actively asks for a
+    // fresh key frame instead of waiting: once right after the handshake if
+    // no first frame has shown up yet (kInitialKeyframeNagMs), and again any
+    // time the picture goes quiet mid-session for longer than kVideoStallMs.
+    // The second case matters on cellular specifically: the downlink video
+    // path can go one-way quiet (e.g. a NAT rebind drops the server->client
+    // mapping) while the SCTP/data channels and ICE state still look fine,
+    // so nothing else here would otherwise notice until a much later
+    // keepalive failure or the ICE grace period above. Re-nagged every
+    // kKeyframeNagIntervalMs for as long as the condition holds.
+    static constexpr uint64_t kInitialKeyframeNagMs = 1200;
+    static constexpr uint64_t kVideoStallMs = 2500;
+    static constexpr uint64_t kKeyframeNagIntervalMs = 1000;
     std::atomic<uint32_t> padsAttached{0};
     GamepadFrame lastPad[4];
     uint64_t lastPadMs[4] = {};
@@ -139,6 +168,14 @@ struct StreamSession::Impl {
     // keep receiving the pad and ignore it: the pads are announced again.
     std::atomic<uint64_t> lastVideoMs{0};
     std::atomic<bool> padsStale{false};
+    // openedAtMs is written once from onHandshakeAck() (libdatachannel's
+    // thread) and read from tick() (the GssvClient's thread): atomic for
+    // that handoff, like lastVideoMs/disconnectedAtMs above. The two "next
+    // nag" timestamps are tick()-thread-only (tick() is documented as
+    // called from a single thread) and so need no synchronization.
+    std::atomic<uint64_t> openedAtMs{0};
+    uint64_t nextInitialNagMs = 0;
+    uint64_t nextStallNagMs = 0;
     bool loggedFirstView = false;
     bool loggedFirstMenu = false;
 
@@ -160,6 +197,32 @@ struct StreamSession::Impl {
             XC_LOGW("stream closed: %s", reason.c_str());
             if (cb.closed) cb.closed(reason, recoverable);
         }
+    }
+
+    void startRttProbe() {
+        std::lock_guard<std::mutex> lock(rttProbeMutex);
+        if (rttProbeThread.joinable() || !pc || !open) return;
+        rttProbeStop = false;
+        const auto peer = pc;
+        const bool started = platform::startThread(rttProbeThread, [this, peer] {
+            while (!rttProbeStop.load()) {
+                if (!open.load()) break;
+                try {
+                    if (auto rtt = peer->rtt()) cachedRttMs = static_cast<int>(rtt->count());
+                } catch (const std::exception&) {
+                } catch (...) {
+                }
+                for (unsigned i = 0; i < 10 && !rttProbeStop.load() && open.load(); ++i)
+                    platform::sleepMs(100);
+            }
+        }, 512u << 10);
+        if (!started) XC_LOGW("RTT sampler could not start; stream statistics will show no RTT sample");
+    }
+
+    void stopRttProbe() {
+        rttProbeStop = true;
+        std::lock_guard<std::mutex> lock(rttProbeMutex);
+        if (rttProbeThread.joinable()) rttProbeThread.join();
     }
 
     static void sendText(const std::shared_ptr<rtc::DataChannel>& ch, const std::string& text) {
@@ -334,8 +397,17 @@ struct StreamSession::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             handshakeDone = true;
         }
+        openedAtMs = platform::nowMs();
         open = true;
         cv.notify_all();
+        // Ask for a fresh IDR right away rather than trusting that the
+        // server's own first key frame survives the race with our data
+        // channels opening. On a congested cellular uplink that first frame
+        // (sent as soon as the game starts, independent of this handshake)
+        // can easily be lost or arrive before `control` is open to ask
+        // again; tick()'s initial-keyframe nag below covers the case where
+        // even this one doesn't land.
+        requestKeyframe();
     }
 
     void onMessageChannel(const rtc::message_variant& m) {
@@ -476,7 +548,16 @@ struct StreamSession::Impl {
         pc->onStateChange([this](rtc::PeerConnection::State s) {
             XC_LOGI("peer connection state: %d (%s)", static_cast<int>(s), named(s).c_str());
             if (s == rtc::PeerConnection::State::Failed) fail("WebRTC connection failed");
-            if (s == rtc::PeerConnection::State::Disconnected) fail("WebRTC connection lost");
+            if (s == rtc::PeerConnection::State::Disconnected) {
+                uint64_t expected = 0;
+                disconnectedAtMs.compare_exchange_strong(expected, platform::nowMs());
+                XC_LOGW("WebRTC temporarily disconnected; allowing recovery for %llu ms",
+                        static_cast<unsigned long long>(kIceDisconnectGraceMs));
+                cv.notify_all();
+            } else if (s == rtc::PeerConnection::State::Connected) {
+                disconnectedAtMs = 0;
+                cv.notify_all();
+            }
         });
 
         // Same channels, in the same order, as the web client.
@@ -622,8 +703,18 @@ struct StreamSession::Impl {
             return false;
         }
         XC_LOGI("webrtc: setLocalDescription returned; waiting for ICE gathering");
-        if (!waitFor([this] { return gatheringDone; }, 10000))
+        if (!waitFor([this] { return gatheringDone; }, 10000)) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (failed) {
+                err = failReason.empty() ? "WebRTC failed during ICE gathering" : failReason;
+                return false;
+            }
+            if (localCandidates.empty()) {
+                err = "ICE gathering timed out without any local candidates";
+                return false;
+            }
             XC_LOGW("ICE gathering did not complete; continuing with %zu candidates", localCandidates.size());
+        }
 
         auto local = pc->localDescription();
         if (!local) {
@@ -722,11 +813,53 @@ struct StreamSession::Impl {
         sendText(control, v.dump());
     }
 
+    // Nags for a fresh key frame (control-channel "videoKeyframeRequested",
+    // the same ask H264Receiver's RTCP PLI path makes) in two situations
+    // that it alone cannot cover on its own, because both can happen before
+    // any video RTP has ever arrived in this session or while none is
+    // arriving right now:
+    //  1. No first frame has shown up yet, shortly after the handshake.
+    //  2. The picture was flowing and then went quiet for a while.
+    // H264Receiver's own stuck-ring recovery only fires once at least one
+    // packet has landed (it needs that to even know the video SSRC); this
+    // covers the gap where zero packets land at all, which is exactly what
+    // a lost initial key frame on a congested cellular uplink looks like.
+    // videoReceiverRaw->requestResync() is called alongside: it is safe
+    // from this (non-libdatachannel) thread -- it only raises an atomic
+    // flag that H264Receiver consumes on its own thread, at the top of its
+    // next incoming() call, where it resets the jitter buffer and (with the
+    // real RTCP `send` callback in hand) issues the matching PLI too.
+    void videoWatchdog(uint64_t now) {
+        const uint64_t openedAt = openedAtMs.load();
+        if (!openedAt) return;
+        if (!lastVideoMs.load()) {
+            // Never got a first frame this session.
+            uint64_t due = nextInitialNagMs ? nextInitialNagMs : openedAt + kInitialKeyframeNagMs;
+            if (now < due) return;
+            XC_LOGW("no video %llu ms after connecting; asking for a key frame again",
+                    static_cast<unsigned long long>(now - openedAt));
+            nextInitialNagMs = now + kKeyframeNagIntervalMs;
+        } else {
+            uint64_t since = now - lastVideoMs.load();
+            if (since <= kVideoStallMs || now < nextStallNagMs) return;
+            XC_LOGW("video stalled for %llu ms; forcing a key-frame resync", static_cast<unsigned long long>(since));
+            nextStallNagMs = now + kKeyframeNagIntervalMs;
+        }
+        requestKeyframe();
+        if (videoReceiverRaw) videoReceiverRaw->requestResync();
+    }
+
     void tick() {
         if (!open) return;
         uint64_t now = platform::nowMs();
-        if (now - lastKeepaliveMs >= 30000) {
-            lastKeepaliveMs = now;
+        const uint64_t disconnectedAt = disconnectedAtMs.load();
+        if (disconnectedAt && now >= disconnectedAt && now - disconnectedAt >= kIceDisconnectGraceMs) {
+            fail("WebRTC connection lost after ICE recovery timeout");
+            return;
+        }
+        videoWatchdog(now);
+        const bool keepaliveDue = now - lastKeepaliveMs >= 30000 || (keepaliveRetryAtMs && now >= keepaliveRetryAtMs);
+        if (keepaliveDue) {
             // Only this thread starts one. While the last one is still out
             // (a slow network), none more; once it is done, its thread is
             // joined before the next is started: never a new std::thread
@@ -735,12 +868,37 @@ struct StreamSession::Impl {
             // between.
             if (!keepaliveInFlight.load()) {
                 if (keepaliveThread.joinable()) keepaliveThread.join();
+                lastKeepaliveMs = now;
+                keepaliveRetryAtMs = 0;
                 keepaliveInFlight = true;
-                platform::startThread(keepaliveThread, [this] {
+                const bool started = platform::startThread(keepaliveThread, [this] {
                     std::string err;
-                    if (!gssv.keepalive(err)) XC_LOGW("%s", err.c_str());
+                    bool ok = false;
+                    for (unsigned attempt = 1; attempt <= kKeepaliveMaxAttempts; ++attempt) {
+                        err.clear();
+                        if (gssv.keepalive(err)) {
+                            if (attempt > 1) XC_LOGI("keepalive recovered on attempt %u/%u", attempt, kKeepaliveMaxAttempts);
+                            ok = true;
+                            break;
+                        }
+                        XC_LOGW("keepalive attempt %u/%u failed: %s", attempt, kKeepaliveMaxAttempts, err.c_str());
+                        const uint64_t delay = keepaliveRetryDelayMs(attempt);
+                        if (delay) platform::sleepMs(static_cast<unsigned>(delay));
+                    }
+                    if (!ok) fail("cloud keepalive failed after retries: " + err);
                     keepaliveInFlight = false;
                 }, 512u << 10);
+                if (started) {
+                    keepaliveStartFailures = 0;
+                } else {
+                    keepaliveInFlight = false;
+                    ++keepaliveStartFailures;
+                    keepaliveRetryAtMs = now + kKeepaliveSpawnRetryDelayMs;
+                    XC_LOGW("keepalive worker could not start (%u/%u); retrying in %llu ms", keepaliveStartFailures,
+                            kKeepaliveMaxAttempts, static_cast<unsigned long long>(kKeepaliveSpawnRetryDelayMs));
+                    if (keepaliveStartFailures >= kKeepaliveMaxAttempts)
+                        fail("keepalive worker could not start after retries");
+                }
             }
         }
         if (opt.keyframeIntervalSec > 0 && now - lastKeyframeMs >= static_cast<uint64_t>(opt.keyframeIntervalSec) * 1000u) {
@@ -774,6 +932,7 @@ struct StreamSession::Impl {
     }
 
     void close() {
+        stopRttProbe();
         open = false;
         if (pc) {
             try {
@@ -785,6 +944,7 @@ struct StreamSession::Impl {
     }
 
     ~Impl() {
+        stopRttProbe();
         if (keepaliveThread.joinable()) {
             keepaliveThread.join();
         }
@@ -803,7 +963,9 @@ StreamSession::~StreamSession() {
 bool StreamSession::start(std::string& err) {
     // libdatachannel reports set-up failures (e.g. no usable socket) by throwing.
     try {
-        return impl_->start(err);
+        const bool started = impl_->start(err);
+        if (started) impl_->startRttProbe();
+        return started;
     } catch (const std::exception& e) {
         err = std::string("WebRTC: ") + e.what();
     } catch (...) {
@@ -813,7 +975,11 @@ bool StreamSession::start(std::string& err) {
     return false;
 }
 bool StreamSession::isOpen() const { return impl_->open; }
-
+bool StreamSession::isIceRecovering() const {
+    const uint64_t disconnectedAt = impl_->disconnectedAtMs.load();
+    const uint64_t now = platform::nowMs();
+    return disconnectedAt != 0 && now >= disconnectedAt && now - disconnectedAt < Impl::kIceDisconnectGraceMs;
+}
 void StreamSession::sendMouse(const MouseFrame& frame) {
     if (!impl_->open) return;
     Impl::sendBinary(impl_->input, mouseReport(impl_->inputSequence++, impl_->nowMs(), {frame}));
@@ -912,16 +1078,9 @@ void StreamSession::requestResolution(const std::string& alias) { impl_->sendRes
 void StreamSession::tick() { impl_->tick(); }
 void StreamSession::close() { impl_->close(); }
 int StreamSession::rttMs() const {
-    try {
-        if (impl_->pc)
-            if (auto rtt = impl_->pc->rtt()) {
-                const int ms = static_cast<int>(rtt->count());
-                if (impl_->videoReceiverRaw) impl_->videoReceiverRaw->setRttMs(ms);  // its loss wait follows it
-                return ms;
-            }
-    } catch (const std::exception&) {
-    }
-    return -1;
+    const int ms = impl_->cachedRttMs.load();
+    if (ms >= 0 && impl_->videoReceiverRaw) impl_->videoReceiverRaw->setRttMs(ms);  // its loss wait follows it
+    return ms;
 }
 
 const VideoReceiveStats& StreamSession::videoStats() const {

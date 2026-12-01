@@ -93,6 +93,7 @@ enum class Str {
     Sections,         // hint for L2 / R2: jump between sections
     UpdatingList,     // the lists refresh in the background
     MenuTitle,        // the in-game menu
+    MenuKeyboard,     // open the PS4 keyboard and type into a cloud game
     MenuStats,        // show the statistics over the game
     On,
     Off,
@@ -344,11 +345,11 @@ enum class Str {
     RemovedFromWishlist,// "Removed from wishlist"
     WishlistOnSale,     // "%s is on sale!"
     WishlistInGamePass, // "%s joined Game Pass!"
-    SupportProject,     // settings row: "Support the project"
-    SupportTitle,       // modal title: "Support PSBox Development"
-    SupportMessage,     // modal text: captivating thank you / donation message
-    SupportKoFi,        // settings action button: "Ko-fi"
-    ScanToDonate,       // modal subtitle below QR: "Scan with your phone to donate"
+    SupportProject,     // settings row: "Technical support"
+    SupportTitle,       // modal title: "PBOX Technical Support"
+    SupportMessage,     // modal text: technical-support instructions
+    SupportKoFi,        // settings action button: support channel label
+    ScanToDonate,       // modal subtitle below QR: scan to contact support
     TestSound,          // "Test sound" / "Testar som"
     WishlistEmpty,      // "Wishlist is empty"
     // Loading tips
@@ -458,6 +459,68 @@ enum class Str {
     RemoveTrophiesConfirm,
     TrophiesRemovedToast,
     SyncingTrophies,
+    UpdateScan,         // the manual update window: next to the QR code
+    UpdateManualNote,   // ... the update stays manual and safe
+    UpdateVersionLine,  // ... "%s" = the new version, "%s" = the one installed
+    AccountManager,
+    AccountChooserTitle,
+    SettingDescAccounts,
+    AccountFallbackName,
+    AddAccount,
+    RemoveAccount,
+    RemoveAccountConfirmTitle,
+    RemoveAccountConfirmBody,
+    RemoveAccountConfirm,
+    AccountUnavailable,
+    AccountIdCreationFailed,
+    AccountStoreWriteFailed,
+    SharePresence,
+    SettingDescSharePresence,
+    SettingsGeneral,
+    SettingsAccount,
+    SettingsSystem,
+    SettingsDevices,
+    SettingsPreferences,
+    SettingsSupport,
+    DeviceTypeNotAllowed, // Xbox rejected this device type for the selected cloud title
+    LocalPin,
+    SettingDescLocalPin,
+    PinManage,
+    PinRemove,
+    PinEnterCurrent,
+    PinEnterNew,
+    PinConfirmNew,
+    PinWrong,
+    PinMismatch,
+    PinInvalid,
+    PinKeyboardUnavailable,
+    PinSaved,
+    PinRemoved,
+    PinStorageFailed,
+    PlayInCloud,
+    NoFriendsPlaying,
+    GameStatistics,
+    Captures,
+    NoCloudCaptures,
+    StartupAnimationEnabled,
+    SettingDescStartupAnimationEnabled,
+    StartupAnimationChoice,
+    SettingDescStartupAnimationChoice,
+    StartupPboxDefault,
+    StartupXbox360,
+    StartupXboxOne,
+    StartupXboxOneX,
+    StartupSound,
+    SettingDescStartupSound,
+    StartupPreview,
+    StreamBoostMode,
+    BoostManual,
+    BoostPerformance,
+    BoostQuality,
+    SettingDescBoostMode,
+    KeyboardUnavailable,
+    KeyboardRequestPending,
+    KeyboardAsciiOnly,
     Count
 };
 

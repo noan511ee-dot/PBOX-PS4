@@ -27,11 +27,21 @@ namespace {
 constexpr uint64_t kRenackMs = 50;
 constexpr int kMaxNacks = 5;
 constexpr size_t kMaxBuffered = 1800;      // packets (within 2048-slot ring)
+// Do not let a retransmission/network burst monopolize libdatachannel's
+// callback thread while every complete access unit is assembled and copied.
+// Any remaining complete frames stay in the ring and drain on the next RTP
+// callback (or an empty incoming() tick).
+constexpr size_t kMaxFramesPerDrain = 16;
+// Max sequence-number gap between highest_ and nextSeq_: a tighter limit
+// than kMaxBuffered for the gap check to avoid a false clearRing() on burst
+// NACK delivery. Matches the noteGap() huge-jump threshold (512).
+constexpr size_t kMaxGap = 512;
 
 constexpr uint8_t kStartCode[] = {0, 0, 0, 1};
 
-// NAL types that begin a decodable access unit after loss.
-bool isKeyNal(uint8_t type) { return type == 5 || type == 7; }
+// Only an IDR slice restores references after loss. SPS (type 7) describes
+// decoder parameters but does not make following P-frames independently safe.
+bool isKeyNal(uint8_t type) { return type == 5; }
 
 void put16(std::vector<uint8_t>& b, uint16_t v) {
     b.push_back(static_cast<uint8_t>(v >> 8));
@@ -215,15 +225,15 @@ bool H264Receiver::assemble(int64_t first, int64_t last, std::vector<uint8_t>& o
 }
 
 bool H264Receiver::resync(rtc::message_vector& out) {
-    // Find a frame boundary (the packet before is present and is a marker, or
-    // carries another timestamp) followed by a complete key frame.
+    // Find a frame boundary followed by a complete key frame. A missing
+    // predecessor is also a boundary during resync: after loss, a complete IDR
+    // is the recovery point even when the damaged frame's final packet was lost.
     int64_t startSeq = std::max<int64_t>(0, highest_ - static_cast<int64_t>(kRingSize - 1));
     for (int64_t s = startSeq; s <= highest_; ++s) {
         const auto* cur = getPacket(s);
         if (!cur) continue;
         const auto* prev = getPacket(s - 1);
-        if (!prev) continue;
-        if (!prev->marker && prev->timestamp == cur->timestamp) continue;
+        if (prev && !prev->marker && prev->timestamp == cur->timestamp) continue;
 
         // Walk to the marker of this frame.
         int64_t end = s;
@@ -239,9 +249,11 @@ bool H264Receiver::resync(rtc::message_vector& out) {
         }
         if (!complete) continue;
 
-        std::vector<uint8_t> frame;
+        // frameBuf_ is reused (not a fresh std::vector) so resync, which can
+        // walk several candidate frames before finding a complete key frame,
+        // doesn't allocate once per candidate.
         bool key = false;
-        if (assemble(s, end, frame, key) && key) {
+        if (assemble(s, end, frameBuf_, key) && key) {
             nextSeq_ = s;
             for (int64_t e = startSeq; e < nextSeq_; ++e) erasePacket(e);
             for (auto e = missing_.begin(); e != missing_.end() && e->first < nextSeq_;) {
@@ -255,7 +267,8 @@ bool H264Receiver::resync(rtc::message_vector& out) {
 }
 
 void H264Receiver::drain(uint64_t now, rtc::message_vector& out, const rtc::message_callback& send) {
-    for (;;) {
+    size_t emitted = 0;
+    while (emitted < kMaxFramesPerDrain) {
         if (nextSeq_ < 0) {
             if (!resync(out)) return;
         }
@@ -291,9 +304,14 @@ void H264Receiver::drain(uint64_t now, rtc::message_vector& out, const rtc::mess
             askKeyframe(send);
             continue;
         }
-        std::vector<uint8_t> frame;
+        // frameBuf_ is a member reused across calls (assemble() only
+        // clear()s it): at a steady 60 fps this keeps the hot path of
+        // drain() allocation-free past the first few frames, instead of
+        // malloc/free'ing a fresh access-unit buffer every ~16 ms. The
+        // bytes are copied out into the rtc::message right below, so
+        // reusing the buffer on the next iteration is safe.
         bool key = false;
-        bool ok = assemble(nextSeq_, s, frame, key);
+        bool ok = assemble(nextSeq_, s, frameBuf_, key);
         const auto* markerPkt = getPacket(s);
         uint32_t ts = markerPkt ? markerPkt->timestamp : 0;
         for (int64_t e = nextSeq_; e <= s; ++e) erasePacket(e);
@@ -311,7 +329,9 @@ void H264Receiver::drain(uint64_t now, rtc::message_vector& out, const rtc::mess
             if (late > 0) raiseMax(stats_.maxLateMs, static_cast<uint64_t>(late));
         }
         lastFrameMs_ = now, lastFrameTs_ = ts;
-        out.push_back(rtc::make_message(asBytes(frame), asBytes(frame) + frame.size(), std::make_shared<rtc::FrameInfo>(ts)));
+        out.push_back(rtc::make_message(asBytes(frameBuf_), asBytes(frameBuf_) + frameBuf_.size(),
+                                         std::make_shared<rtc::FrameInfo>(ts)));
+        ++emitted;
     }
 }
 
@@ -375,6 +395,20 @@ void H264Receiver::accept(const uint8_t* d, size_t n, uint64_t now, const rtc::m
 void H264Receiver::incoming(rtc::message_vector& messages, const rtc::message_callback& send) {
     rtc::message_vector out;
     uint64_t now = platform::nowMs();
+    // A session-level watchdog (StreamSession::tick(), a different thread)
+    // asked for a clean restart: typically either no video ever arrived
+    // (mediaSsrc_ is still unknown, so the RTCP PLI below is skipped, but
+    // onKeyframeNeeded_ -> the control-channel request still goes out) or
+    // the picture stopped arriving altogether for a while. Mirrors the
+    // stuck-ring reset below, just triggered from the outside instead of by
+    // a detected gap.
+    if (forceResync_.exchange(false, std::memory_order_relaxed)) {
+        clearRing();
+        missing_.clear();
+        nextSeq_ = -1;
+        lastKeyframeRequestMs_ = 0;  // allow an immediate PLI despite the 300 ms rate limit
+        askKeyframe(send);
+    }
     for (auto it = redeliver_.begin(); it != redeliver_.end();) {
         if (it->first > now) {
             ++it;
@@ -397,10 +431,19 @@ void H264Receiver::incoming(rtc::message_vector& messages, const rtc::message_ca
     // 300 ms), as the request or the key frame itself may have been lost;
     // otherwise the picture stays frozen until the buffer overflows (seconds).
     if (nextSeq_ < 0 && packetCount_ > 0) askKeyframe(send);
-    if (packetCount_ > kMaxBuffered || (nextSeq_ >= 0 && highest_ - nextSeq_ > static_cast<int64_t>(kMaxBuffered))) {  // stuck: start over
+    // Two independent stuck conditions with separate thresholds:
+    // 1. Total buffered packets exceeded (ring nearly full -> decoder not consuming).
+    // 2. The gap nextSeq_..highest_ is too wide (retransmission storm, decoder wedged).
+    //    Uses kMaxGap (512) so burst NACK delivery after a brief pause does not
+    //    falsely clear the ring; the noteGap() huge-jump guard uses the same value.
+    // Fix C: reset lastKeyframeRequestMs_ before askKeyframe so the 300 ms
+    // rate-limiter does not suppress the PLI that must follow clearRing().
+    if (packetCount_ > kMaxBuffered ||
+        (nextSeq_ >= 0 && highest_ - nextSeq_ > static_cast<int64_t>(kMaxGap))) {  // stuck: start over
         clearRing();
         missing_.clear();
         nextSeq_ = -1;
+        lastKeyframeRequestMs_ = 0;  // allow immediate PLI after a forced reset
         askKeyframe(send);
     }
     messages.swap(out);

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="PBOX-logo.jpg" alt="PBOX logo" width="180">
+  <img src="assets/nawaf_logo.png" alt="PBOX logo" width="180">
 </p>
 
 <h1 align="center">PBOX</h1>
@@ -7,14 +7,11 @@
 <p align="center">A lightweight native dashboard and streaming client for homebrew-enabled PlayStation 4 systems.</p>
 
 <p align="center">
-  <a href="https://github.com/noan511ee-dot/PBOX-PS4/releases"><img alt="releases" src="https://img.shields.io/badge/releases-view-20c997"></a>
+  <a href="https://github.com/noan511ee-dot/Xbox-ps4-/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/noan511ee-dot/Xbox-ps4-?label=latest%20release&color=20c997"></a>
+  <a href="https://github.com/noan511ee-dot/Xbox-ps4-/actions/workflows/build-ps4-pkg.yml"><img alt="build" src="https://img.shields.io/github/actions/workflow/status/noan511ee-dot/Xbox-ps4-/build-ps4-pkg.yml?label=PS4%20build&color=20c997"></a>
   <img alt="platform" src="https://img.shields.io/badge/platform-PS4-003791">
   <img alt="stream" src="https://img.shields.io/badge/stream-H.264%20%7C%2060fps-1464a0">
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
-</p>
-
-<p align="center">
-  <a href="https://t.me/pboxps4"><strong>Technical Support on Telegram</strong></a>
 </p>
 
 ## Overview
@@ -103,19 +100,28 @@ PBOX does not require a special 4G or 5G mode. It adapts through the existing st
 - `src/media/` — video decoding, audio decoding, audio queues, and PS4 media output.
 - `src/input/` — DualShock, USB controller, keyboard, mouse, key mapping, and button mapping.
 - `src/ui/` — native canvas UI, dashboard, library, settings, fonts, localization, image cache, and branding.
-- `src/auth/`, `src/net/`, and `src/platform/` — sign-in, networking, and platform-specific integration.
 - `assets/` — PBOX logos, fonts, and visual resources.
 - `ps4/` — PS4 package metadata and install assets.
-- `cmake/` and `tools/ps4/` — platform toolchain and packaging scripts.
+- `.github/workflows/build-ps4-pkg.yml` — GitHub Actions PS4 PKG build workflow.
+- `ps5/PBOX-PS5-STATUS.md` — separate PS5 development notes; this is not a ready PS5 PKG.
+
 ## Building a PS4 PKG
 
-The current repository does not include the old **Build PBOX PS4 PKG** GitHub Actions workflow. Check the [PBOX Releases page](https://github.com/noan511ee-dot/PBOX-PS4/releases) for packages that have been published.
+The repository provides a GitHub Actions workflow using the OpenOrbis toolchain. From GitHub on a mobile device:
+
+1. Open the **Actions** tab.
+2. Select **Build PBOX PS4 PKG**.
+3. Choose **Run workflow**.
+4. Enter a version such as `1.7.8`.
+5. Wait for the build to finish.
+6. Download the PKG artifact or attach it to a Release.
+7. Verify the accompanying SHA256 file before installing.
 
 A local build requires CMake, Ninja, Clang/LLVM, Python, and a compatible OpenOrbis PS4 toolchain:
 
 ```bash
-git clone --recursive https://github.com/noan511ee-dot/PBOX-PS4.git
-cd PBOX-PS4
+git clone --recursive https://github.com/noan511ee-dot/Xbox-ps4-.git
+cd Xbox-ps4-
 tools/ps4/fetch-toolchain.sh
 cmake -S . -B build-ps4 -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
@@ -123,11 +129,13 @@ cmake -S . -B build-ps4 -G Ninja \
 ninja -C build-ps4
 tools/ps4/package.sh build-ps4
 ```
+
 ## Releases
 
-Every release should include a clear version number, English release notes, a PS4 PKG, and a SHA256 checksum. Release notes should describe only features and fixes that are actually present in the code.
+Every release should include a clear version number, English release notes, a PS4 PKG, a SHA256 checksum, and a successful GitHub Actions build. Release notes should describe only features and fixes that are actually present in the code.
 
-Published packages, when available, are listed on the [PBOX Releases page](https://github.com/noan511ee-dot/PBOX-PS4/releases).
+The latest published release is available on the [PBOX Releases page](https://github.com/noan511ee-dot/Xbox-ps4-/releases).
+
 ## Compatibility and Safety Notes
 
 This is an experimental PS4 homebrew client. The same PKG is not guaranteed to work on every PS4 firmware or every GoldHEN version. Compatibility depends on the firmware, system modules, OpenOrbis interfaces, network service, and account access. Test on the target PS4 before relying on the application.
@@ -136,7 +144,8 @@ Do not publish account tokens, `account.json`, authentication cookies, private l
 
 ## Project Status
 
-PBOX is under active development. The repository contains PS4 packaging scripts, but does not currently include a GitHub Actions workflow that builds PS4 packages. Some capabilities remain dependent on cloud-service behavior or platform support. In particular, true native 4K cloud streaming, guaranteed fixed ping, guaranteed fixed FPS, and a ready-to-install PS5 PKG are not promised by this repository.
+PBOX is under active development. The PS4 build and release workflow are operational, while some capabilities remain dependent on cloud-service behavior or platform support. In particular, true native 4K cloud streaming, guaranteed fixed ping, guaranteed fixed FPS, and a ready-to-install PS5 PKG are not promised by this repository.
+
 ## License and Trademark Notice
 
 PBOX is licensed under GPL-3.0-or-later. PBOX is an unofficial independent project and is not affiliated with Microsoft, Xbox, Xbox Cloud Gaming, Sony Interactive Entertainment, or PlayStation. Xbox, Xbox Cloud Gaming, Game Pass, PlayStation, and PS4 are trademarks of their respective owners.

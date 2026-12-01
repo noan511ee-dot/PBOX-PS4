@@ -146,10 +146,11 @@ void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
     std::vector<ui::GameTile> out;
 
     for (auto& t : tiles) {
-        if (t.productId.empty() || t.name.empty()) continue;
-        if (isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId))) continue;
+        if (t.productId.empty()) continue;
+        if (t.name.empty()) t.name = !t.titleId.empty() ? t.titleId : t.productId;
 
-        std::string norm = xcloud::normalizeBaseTitle(t.name);
+        const bool gtaViEdition = isGtaViEditionProductId(t.productId);
+        std::string norm = gtaViEdition ? "gtavi:edition:" + t.productId : xcloud::normalizeBaseTitle(t.name);
         std::string tid = t.titleId;
 
         // Call of Duty HQ special sub-experience keying
@@ -182,12 +183,12 @@ void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
             if (it != keyMap.end()) matchIdx = it->second;
         }
 
-        if (matchIdx == static_cast<size_t>(-1) && tid != "CALLOFDUTYHQ" && !tid.empty() && tid != "None" && !isStoreBigId(tid)) {
+        if (matchIdx == static_cast<size_t>(-1) && !gtaViEdition && tid != "CALLOFDUTYHQ" && !tid.empty() && tid != "None" && !isStoreBigId(tid)) {
             auto it = tidMap.find(tid);
             if (it != tidMap.end()) matchIdx = it->second;
         }
 
-        if (matchIdx == static_cast<size_t>(-1) && tid != "CALLOFDUTYHQ" && !t.xboxTitleId.empty() && !isStoreBigId(t.xboxTitleId)) {
+        if (matchIdx == static_cast<size_t>(-1) && !gtaViEdition && tid != "CALLOFDUTYHQ" && !t.xboxTitleId.empty() && !isStoreBigId(t.xboxTitleId)) {
             auto it = xboxIdMap.find(t.xboxTitleId);
             if (it != xboxIdMap.end()) matchIdx = it->second;
         }
@@ -195,15 +196,29 @@ void dedupeByTitle(std::vector<ui::GameTile>& tiles) {
         if (matchIdx == static_cast<size_t>(-1)) {
             size_t idx = out.size();
             if (!norm.empty()) keyMap[norm] = idx;
-            if (tid != "CALLOFDUTYHQ" && !tid.empty() && tid != "None" && !isStoreBigId(tid)) {
+            if (!gtaViEdition && tid != "CALLOFDUTYHQ" && !tid.empty() && tid != "None" && !isStoreBigId(tid)) {
                 tidMap[tid] = idx;
             }
-            if (tid != "CALLOFDUTYHQ" && !t.xboxTitleId.empty() && !isStoreBigId(t.xboxTitleId)) {
+            if (!gtaViEdition && tid != "CALLOFDUTYHQ" && !t.xboxTitleId.empty() && !isStoreBigId(t.xboxTitleId)) {
                 xboxIdMap[t.xboxTitleId] = idx;
             }
             out.push_back(std::move(t));
         } else {
             auto& exist = out[matchIdx];
+            // Similar names do not prove shared purchase or cloud-play rights.
+            // Keep distinct product editions when their capabilities differ so
+            // an owned edition is never made to look like another product.
+            if (exist.productId != t.productId &&
+                (exist.playable != t.playable || exist.purchasable != t.purchasable ||
+                 exist.freeInStore != t.freeInStore || exist.mouseKeyboard != t.mouseKeyboard)) {
+                const size_t idx = out.size();
+                if (!gtaViEdition && tid != "CALLOFDUTYHQ" && !tid.empty() && tid != "None" && !isStoreBigId(tid))
+                    tidMap[tid] = idx;
+                if (!gtaViEdition && tid != "CALLOFDUTYHQ" && !t.xboxTitleId.empty() && !isStoreBigId(t.xboxTitleId))
+                    xboxIdMap[t.xboxTitleId] = idx;
+                out.push_back(std::move(t));
+                continue;
+            }
             bool anyPlayable = exist.playable || t.playable;
             bool anyPurchasable = exist.purchasable || t.purchasable;
             bool anyFree = exist.freeInStore || t.freeInStore;
@@ -337,17 +352,28 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
             t.languages = lang->second;  // in the app's language
     } else {
         if (t.name.empty()) {
-            if (isStoreBigId(productId)) t.name.clear();
-            else t.name = productId;
+         t.name = !t.titleId.empty() ? t.titleId : productId;
+
         }
     }
-    t.freeInStore = freeInStore_.count(productId) > 0;
+    t.freeInStore = freeInStore_.count(productId) > 0 || productId == kRocketLeagueProductId;
+    t.gamePassCatalogMember = !t.freeInStore && gamePass_.count(productId) > 0;
+    if (t.productId == kRocketLeagueProductId &&
+        (t.name.empty() || t.name == t.productId || isStoreBigId(t.name))) {
+        t.name = "Rocket League";
+    }
     // Free-to-play games are open to every plan and to no plan, even those
     // also tagged with a Pass product id in the catalog.
     t.plan = (!t.freeInStore && gamePass_.count(productId)) ? p.plan : 0;
     uint8_t myPlan = xcloud::planTier(subscription_);
+    auto xboxIt = xboxTitleOf_.find(productId);
+    std::string xboxTitleId = xboxIt != xboxTitleOf_.end() ? xboxIt->second : p.xboxTitleId;
     if (ownershipKnown_) {
         t.playable = ownedTitles_.count(t.titleId) || ownedProducts_.count(t.productId);
+        if (!t.playable && !isGtaViEditionProductId(productId) && t.titleId != "GRANDTHEFTAUTOVI" &&
+            !xboxTitleId.empty()) {
+            t.playable = ownedXboxTitles_.count(normalizeXboxTitleId(xboxTitleId)) > 0;
+        }
         if (!t.playable && (t.titleId == "CALLOFDUTYHQ" || t.titleId.find("CALLOFDUTY") != std::string::npos)) {
             for (const auto& ot : ownedTitles_) {
                 if (ot.find("CALLOFDUTY") != std::string::npos) {
@@ -356,8 +382,8 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
                 }
             }
         }
-        if (!t.playable && (gamePassMember_ || myPlan >= xcloud::kPlanEssential) && gamePass_.count(productId)) {
-            if (myPlan == 0 || xcloud::planIncludes(myPlan, t.plan, t.freeInStore)) {
+        if (!t.playable && myPlan >= xcloud::kPlanEssential && gamePass_.count(productId)) {
+            if (xcloud::planIncludes(myPlan, t.plan, t.freeInStore)) {
                 t.playable = true;
             }
         }
@@ -365,8 +391,9 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
     // Added to Game Pass since the last start: the account's list from then
     // doesn't have it yet. Not locked until this start's list arrives, if the
     // account's plan includes it.
-    if (!t.playable && !ownershipFresh_ && !knownGamePass_.empty() && gamePass_.count(productId) &&
-        !knownGamePass_.count(productId) && (myPlan == 0 || xcloud::planIncludes(myPlan, t.plan, t.freeInStore)))
+    if (!t.playable && !ownershipFresh_ && myPlan >= xcloud::kPlanEssential && !knownGamePass_.empty() &&
+        gamePass_.count(productId) && !knownGamePass_.count(productId) &&
+        xcloud::planIncludes(myPlan, t.plan, t.freeInStore))
         t.playable = true;
     if (t.playable && !ownershipKnown_) {
         if (myPlan > 0 && !xcloud::planIncludes(myPlan, t.plan, t.freeInStore)) t.playable = false;
@@ -392,23 +419,21 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
         }
         siblingsFor_ = products_.size();
     }
-    auto x = xboxTitleOf_.find(productId);
-    std::string xbox = x != xboxTitleOf_.end() ? x->second : p.xboxTitleId;
-    t.xboxTitleId = xbox;
-    auto pl = platform_.find(xbox);
+    t.xboxTitleId = xboxTitleId;
+    auto pl = platform_.find(xboxTitleId);
     if (pl != platform_.end()) t.platform = pl->second;
     // Cross-gen pairs ("Call of Duty: Vanguard" and "... - Xbox Series X|S")
     // are two cloud titles sharing one Xbox title id: the name tells them apart.
     // The cloud title id names the version where the store's name doesn't
     // say it in English ("Hogwarts Legacy" / "... Versão Xbox One":
     // HOGWARTSLEGACYXBOXSERIESXSVERSION / ...XBOXONEVERSION).
-    int version = sharedXbox_.count(xbox) ? pairVersion(p) : 0;
+    int version = sharedXbox_.count(xboxTitleId) ? pairVersion(p) : 0;
     if (version < 0) t.platform = xcloud::kPlatformOne;
     else if (version > 0) t.platform = xcloud::kPlatformSeries;
     else if (namesSeries(p.title) || namesSeries(t.name)) t.platform = xcloud::kPlatformSeries;
     else if (t.name.find("Xbox One") != std::string::npos || p.title.find("Xbox One") != std::string::npos) t.platform = xcloud::kPlatformOne;
     else if (t.name.find("Xbox 360") != std::string::npos || p.title.find("Xbox 360") != std::string::npos) t.platform = xcloud::kPlatform360;
-    else if (t.platform == xcloud::kPlatformSeries && seriesSiblings_.count(xbox)) t.platform = xcloud::kPlatformOne;
+    else if (t.platform == xcloud::kPlatformSeries && seriesSiblings_.count(xboxTitleId)) t.platform = xcloud::kPlatformOne;
     if (t.tileUrl.empty() || t.heroUrl.empty() || t.description.empty() ||
         t.name.empty() || isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId)) ||
         t.titleId.empty() || t.titleId == "None" || isStoreBigId(t.titleId)) {
@@ -455,10 +480,12 @@ bool Library::hasStreamingSupport(const ui::GameTile& t) const {
         (!t.titleId.empty() && acquiredTitles_.count(t.titleId))) {
         return true;
     }
-    if (t.titleId.empty() || t.titleId == "None") return false;
+    if (t.titleId.empty() || t.titleId == "None")
+        return t.productId == kRocketLeagueProductId && t.freeInStore;
     if (t.titleId == t.productId && isStoreBigId(t.productId)) {
         auto ct = cloudTitleOf_.find(t.productId);
-        if (ct == cloudTitleOf_.end() || ct->second.empty() || ct->second == "None") return false;
+        if (ct == cloudTitleOf_.end() || ct->second.empty() || ct->second == "None")
+            return t.productId == kRocketLeagueProductId && t.freeInStore;
     }
     return true;
 }
@@ -468,7 +495,8 @@ std::vector<ui::GameTile> Library::tiles(const std::vector<Item>& items) const {
     for (const auto& [pid, tid] : items) {
         ui::GameTile t = tile(pid, tid);
         if (xcloud::isNonGameAddon(t.titleId, t.name)) continue;
-        if (t.productId.empty() || t.titleId.empty() || t.name.empty()) continue;
+        bool rocketTrialCard = t.productId == kRocketLeagueProductId && t.freeInStore;
+        if (t.productId.empty() || ((t.titleId.empty() || t.titleId == "None") && !rocketTrialCard) || t.name.empty()) continue;
         if (isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId))) {
             auto pit = products_.find(t.productId);
             if (pit != products_.end() && !pit->second.title.empty() && !isStoreBigId(pit->second.title)) {
@@ -478,8 +506,10 @@ std::vector<ui::GameTile> Library::tiles(const std::vector<Item>& items) const {
         if (isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId))) continue;
         if (isPcOnly(t.productId) || xcloud::isPcTitle(t.name)) continue;
         if (!hasStreamingSupport(t)) continue;
-        bool isAcq = (!t.productId.empty() && acquiredProducts_.count(t.productId)) ||
-                     (!t.titleId.empty() && acquiredTitles_.count(t.titleId));
+        bool isAcq = isGtaViEditionProductId(t.productId)
+                         ? (acquiredProducts_.count(t.productId) > 0 || ownedProducts_.count(t.productId) > 0)
+                         : ((!t.productId.empty() && acquiredProducts_.count(t.productId)) ||
+                            (!t.titleId.empty() && acquiredTitles_.count(t.titleId)));
         if (isAcq) {
             if (t.titleId.empty() || t.titleId == "None") {
                 auto ct = cloudTitleOf_.find(t.productId);
@@ -507,7 +537,8 @@ std::vector<ui::GameRow> Library::rows() const {
         row.isGrid = r.isGrid;
         for (const auto& [pid, tid] : r.items) {
             ui::GameTile t = tile(pid, tid);
-            if (t.productId.empty() || t.titleId.empty() || t.name.empty() ||
+            bool rocketTrialCard = t.productId == kRocketLeagueProductId && t.freeInStore;
+            if (t.productId.empty() || ((t.titleId.empty() || t.titleId == "None") && !rocketTrialCard) || t.name.empty() ||
                 isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId)) ||
                 xcloud::isNonGameAddon(t.titleId, t.name)) continue;
             if (isPcOnly(t.productId) || xcloud::isPcTitle(t.name)) continue;
@@ -584,7 +615,13 @@ std::vector<ui::GameTile> Library::purchasable() const { return tiles(purchasabl
 
 std::vector<ui::GameTile> Library::gamePassSearchPool() const {
     std::vector<Item> items;
-    for (const auto& id : allGames_) items.emplace_back(id, std::string());
+    std::set<std::string> included;
+    for (const auto& id : allGames_) {
+        if (gamePass_.count(id) && included.insert(id).second) items.emplace_back(id, std::string());
+    }
+    for (const auto& id : gamePass_) {
+        if (included.insert(id).second) items.emplace_back(id, std::string());
+    }
     return tiles(items);
 }
 
@@ -592,6 +629,21 @@ std::vector<ui::GameTile> Library::librarySearchPool() const {
     std::vector<Item> items = owned_;
     items.insert(items.end(), purchasable_.begin(), purchasable_.end());
     for (const auto& id : allGames_) items.emplace_back(id, std::string());
+    // Keep known non-Game-Pass cloud titles searchable even when the account
+    // feed omits them. This only adds a catalog/search card; it grants no entitlement.
+    for (const auto& g : kKnownCloudGames) {
+        if (std::string_view(g.cloudTitleId ? g.cloudTitleId : "") == "GRANDTHEFTAUTOVI") {
+            items.emplace_back(g.productId, g.cloudTitleId);
+        }
+    }
+    bool hasRocketLeague = false;
+    for (const auto& item : items) {
+        if (item.first == kRocketLeagueProductId) {
+            hasRocketLeague = true;
+            break;
+        }
+    }
+    if (!hasRocketLeague) items.emplace_back(kRocketLeagueProductId, std::string());
     return tiles(items);
 }
 
@@ -653,18 +705,14 @@ void Library::sortOwned() {
 
 bool Library::loadCache(bool withLayout) {
     std::string text;
-    if (cachePath_.empty() || !platform::readFile(cachePath_, text)) {
-        std::string fallback;
-        if (!cachePath_.empty()) {
-            auto pos = cachePath_.rfind('/');
-            if (pos != std::string::npos) {
-                fallback = cachePath_.substr(0, pos + 1) + "library.json";
-            }
-        }
-        if (fallback.empty() || !platform::readFile(fallback, text)) {
-            fallback = platform::dataDir().empty() ? "library.json" : (platform::dataDir() + "/library.json");
-            if (!platform::readFile(fallback, text)) return false;
-        }
+    if (cachePath_.empty()) return false;
+    if (!platform::readFile(cachePath_, text)) {
+        // Preserve the pre-cache-format fallback only for the legacy account.
+        // An account-specific cache must never fall back to another user's library.
+        const std::string legacyCache = platform::dataDir() + "/library_cache.json";
+        if (cachePath_ != legacyCache) return false;
+        const std::string fallback = platform::dataDir().empty() ? "library.json" : (platform::dataDir() + "/library.json");
+        if (!platform::readFile(fallback, text)) return false;
     }
     auto j = json::parse(text);
     if (!j) return false;
@@ -703,6 +751,9 @@ bool Library::loadCache(bool withLayout) {
     gamePassMember_ = (*j)["gamePassMember"].asBool();
     if (subscription_.empty()) subscription_ = (*j)["subscription"].str();
     for (const auto& p : (*j)["ownedProducts"].items()) ownedProducts_.insert(p.str());
+    for (const auto& x : (*j)["ownedXboxTitles"].items()) {
+        if (!x.str().empty()) ownedXboxTitles_.insert(normalizeXboxTitleId(x.str()));
+    }
     for (const auto& p : (*j)["acquiredProducts"].items()) acquiredProducts_.insert(p.str());
     for (const auto& t : (*j)["acquiredTitles"].items()) acquiredTitles_.insert(t.str());
     recent_.clear();
@@ -718,11 +769,21 @@ bool Library::loadCache(bool withLayout) {
             knownGamePass_.insert(p.str());
             if (withLayout) {
                 gamePass_.insert(p.str());
-                allGames_.push_back(p.str());
             }
         }
     }
     if (withLayout) {
+        allGames_.clear();
+        if ((*j).has("allGames")) {
+            for (const auto& p : (*j)["allGames"].items()) {
+                if (!p.str().empty()) allGames_.push_back(p.str());
+            }
+        } else {
+            // Older caches used the v2 Game Pass list for both sets.
+            for (const auto& p : (*j)["gamePass"].items()) {
+                if (!p.str().empty()) allGames_.push_back(p.str());
+            }
+        }
         seedKnownGames(cloudTitleOf_, xboxTitleOf_, freeInStore_, gamePass_, allGames_, products_);
     }
     owned_.clear();
@@ -752,7 +813,7 @@ bool Library::loadCache(bool withLayout) {
             r.siglId = rowObj["siglId"].str();
             if (r.siglId.empty()) {
                 if (r.isGrid) {
-                    r.siglId = xcloud::sigl::kAllGames;
+                    r.siglId = xcloud::sigl::kCloudAllGames;
                 } else if (!r.recent) {
                     size_t shelfIdx = 0;
                     for (const auto& existing : layout_) {
@@ -833,6 +894,9 @@ bool Library::loadCache(bool withLayout) {
             ownedTitles_.insert(tid);
             for (const auto& [p, t] : cloudTitleOf_) {
                 if (t == tid) {
+                    if (tid == "GRANDTHEFTAUTOVI" && isGtaViEditionProductId(p) &&
+                        (!isGtaViStandardProductId(p) || acquiredProducts_.count("9NNZSNHLR63L") > 0))
+                        continue;
                     acquiredProducts_.insert(p);
                     ownedProducts_.insert(p);
                     purchasableSet_.erase(p);
@@ -859,7 +923,8 @@ bool Library::loadCache(bool withLayout) {
         owned_.clear();
         ownershipKnown_ = false;
     } else {
-        ownershipKnown_ = !ownedTitles_.empty() || !ownedProducts_.empty() || !owned_.empty() || !acquiredProducts_.empty();
+        ownershipKnown_ = !ownedTitles_.empty() || !ownedProducts_.empty() || !ownedXboxTitles_.empty() ||
+                          !owned_.empty() || !acquiredProducts_.empty();
     }
     sortOwned();
     XC_LOGI("library: cache: %zu of the account's games, %zu to buy, %zu home rows, %zu consoles known",
@@ -873,10 +938,12 @@ void Library::saveCache() const {
     root.set("version", kCacheVersion);
     root.set("market", market_);
     root.set("language", language_);
-    json::Value titles = json::Value::array(), prods = json::Value::array();
+    json::Value titles = json::Value::array(), prods = json::Value::array(), ownedXbox = json::Value::array();
     for (const auto& t : ownedTitles_) titles.push(t);
     for (const auto& p : ownedProducts_) prods.push(p);
+    for (const auto& x : ownedXboxTitles_) ownedXbox.push(x);
     root.set("ownedTitles", titles);
+    root.set("ownedXboxTitles", ownedXbox);
     json::Value acqP = json::Value::array(), acqT = json::Value::array();
     for (const auto& p : acquiredProducts_) acqP.push(p);
     for (const auto& t : acquiredTitles_) acqT.push(t);
@@ -889,9 +956,11 @@ void Library::saveCache() const {
     if (!subscription_.empty()) root.set("subscription", subscription_);
     root.set("ownedProducts", prods);
     root.set("owned", itemsToJson(owned_));
-    json::Value gamePass = json::Value::array();
-    for (const auto& id : allGames_) gamePass.push(id);
-    root.set("gamePass", gamePass);  // the next start tells the games added since
+    json::Value gamePass = json::Value::array(), allGames = json::Value::array();
+    for (const auto& id : gamePass_) gamePass.push(id);
+    for (const auto& id : allGames_) allGames.push(id);
+    root.set("gamePass", gamePass);
+    root.set("allGames", allGames);  // full Cloud gallery; legacy caches fall back to gamePass
     root.set("purchasable", itemsToJson(purchasable_));
     json::Value layoutArr = json::Value::array();
     std::set<std::string> layoutTitles;

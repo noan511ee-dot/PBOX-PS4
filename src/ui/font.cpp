@@ -45,6 +45,11 @@ constexpr ArabicForm kArabicForms[] = {
     {0x0646, 0xFEE5, 0xFEE6, 0xFEE7, 0xFEE8, true, true}, {0x0647, 0xFEE9, 0xFEEA, 0xFEEB, 0xFEEC, true, true},
     {0x0648, 0xFEED, 0xFEEE, 0, 0, true, false}, {0x064A, 0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4, true, true},
     {0x0629, 0xFE93, 0xFE94, 0, 0, true, false}, {0x0649, 0xFEEF, 0xFEF0, 0, 0, true, false},
+    // hamza and its carriers: the alefs (أ إ آ) and waw (ؤ) join the letter before them only,
+    // yeh with hamza (ئ) joins both ways, a lone hamza (ء) joins neither.
+    {0x0621, 0xFE80, 0, 0, 0, false, false},       {0x0622, 0xFE81, 0xFE82, 0, 0, true, false},
+    {0x0623, 0xFE83, 0xFE84, 0, 0, true, false},   {0x0624, 0xFE85, 0xFE86, 0, 0, true, false},
+    {0x0625, 0xFE87, 0xFE88, 0, 0, true, false},   {0x0626, 0xFE89, 0xFE8A, 0xFE8B, 0xFE8C, true, true},
 };
 
 const ArabicForm* arabicForm(uint32_t cp) {
@@ -73,35 +78,125 @@ void appendUtf8(std::string& out, uint32_t cp) {
     else { out.push_back(static_cast<char>(0xF0 | (cp >> 18))); out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 63))); out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 63))); out.push_back(static_cast<char>(0x80 | (cp & 63))); }
 }
 
+// Lam followed by an alef is written as one ligature glyph: {isolated, final}.
+bool lamAlefLigature(uint32_t alef, uint32_t& isolated, uint32_t& final) {
+    switch (alef) {
+        case 0x0622: isolated = 0xFEF5, final = 0xFEF6; return true;
+        case 0x0623: isolated = 0xFEF7, final = 0xFEF8; return true;
+        case 0x0625: isolated = 0xFEF9, final = 0xFEFA; return true;
+        case 0x0627: isolated = 0xFEFB, final = 0xFEFC; return true;
+        default: return false;
+    }
+}
+
+enum class Dir : uint8_t { Neutral, Rtl, Ltr };
+
+// The text as it is drawn left to right: the Arabic letters take their joined
+// forms, the Arabic words run right to left, numbers and Latin words keep their
+// own order, and a line that opens with Arabic reads from the right (its words
+// in reverse order on screen). Text with no Arabic letter (or already shaped,
+// which holds presentation forms only) is returned as it is.
 std::string shapeArabic(std::string_view text) {
     std::vector<uint32_t> cps;
     for (size_t i = 0; i < text.size();) cps.push_back(nextCodepoint(text, i));
-    std::vector<uint32_t> out;
+    bool any = false;
+    for (uint32_t cp : cps)
+        if (arabicForm(cp)) { any = true; break; }
+    if (!any) return std::string(text);
+
+    // 1. Joining forms, in logical order. The letter before joins forward when it can
+    // (`left`) and this one joins backward (`right`).
+    std::vector<uint32_t> shaped(cps);
+    std::vector<bool> skip(cps.size(), false);
     for (size_t i = 0; i < cps.size();) {
-        if (!arabicForm(cps[i])) { out.push_back(cps[i++]); continue; }
+        if (!arabicForm(cps[i])) { ++i; continue; }
         size_t end = i;
         while (end < cps.size() && (arabicForm(cps[end]) || isArabicMark(cps[end]))) ++end;
-        std::vector<uint32_t> run;
         for (size_t j = i; j < end; ++j) {
             const ArabicForm* f = arabicForm(cps[j]);
-            if (!f) { run.push_back(cps[j]); continue; }
+            if (!f || skip[j]) continue;
             const size_t prevIndex = previousArabicBase(cps, j, i);
             const size_t nextIndex = nextArabicBase(cps, j, end);
             const ArabicForm* prev = prevIndex < j ? arabicForm(cps[prevIndex]) : nullptr;
             const ArabicForm* next = nextIndex > j && nextIndex < end ? arabicForm(cps[nextIndex]) : nullptr;
-            bool joinPrev = prev && prev->right && f->left;
-            bool joinNext = next && f->right && next->left;
-            run.push_back(joinPrev && joinNext && f->medial ? f->medial : joinPrev && f->final ? f->final : joinNext && f->initial ? f->initial : f->isolated);
+            const bool joinPrev = prev && prev->left && f->right;
+            uint32_t ligIso = 0, ligFin = 0;
+            if (cps[j] == 0x0644 && next && lamAlefLigature(cps[nextIndex], ligIso, ligFin)) {
+                shaped[j] = joinPrev ? ligFin : ligIso;
+                skip[nextIndex] = true;
+                continue;
+            }
+            const bool joinNext = next && f->left && next->right;
+            shaped[j] = joinPrev && joinNext && f->medial ? f->medial
+                        : joinPrev && f->final           ? f->final
+                        : joinNext && f->initial         ? f->initial
+                                                         : f->isolated;
         }
-        std::reverse(run.begin(), run.end());
-        out.insert(out.end(), run.begin(), run.end());
         i = end;
     }
+
+    // 2. Directions: Arabic letters and their marks run right to left; letters and
+    // digits of other scripts left to right; spaces and punctuation take the side of
+    // what is around them (or the line's).
+    struct Item { uint32_t cp; Dir dir; bool mark; };
+    std::vector<Item> items;
+    for (size_t i = 0; i < cps.size(); ++i) {
+        if (skip[i]) continue;
+        const uint32_t cp = cps[i];
+        Dir d;
+        if (arabicForm(cp) || isArabicMark(cp)) d = Dir::Rtl;
+        else if ((cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+                 (cp >= 0x0660 && cp <= 0x0669) || cp >= 0x00C0)
+            d = Dir::Ltr;
+        else d = Dir::Neutral;
+        items.push_back({shaped[i], d, isArabicMark(cp)});
+    }
+    Dir paragraph = Dir::Ltr;
+    for (const Item& it : items)
+        if (it.dir != Dir::Neutral) { paragraph = it.dir; break; }
+    std::vector<Dir> resolved(items.size());
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].dir != Dir::Neutral) { resolved[i] = items[i].dir; continue; }
+        Dir before = Dir::Neutral, after = Dir::Neutral;
+        for (size_t k = i; k-- > 0;)
+            if (items[k].dir != Dir::Neutral) { before = items[k].dir; break; }
+        for (size_t k = i + 1; k < items.size(); ++k)
+            if (items[k].dir != Dir::Neutral) { after = items[k].dir; break; }
+        resolved[i] = before != Dir::Neutral && before == after ? before : paragraph;
+    }
+
+    // 3. Runs of one direction. An Arabic run is written backwards (a mark stays
+    // behind its letter); on a line that reads from the right, the runs come in
+    // reverse order.
+    struct Run { Dir dir; size_t from, to; };
+    std::vector<Run> runs;
+    for (size_t i = 0; i < items.size();) {
+        size_t j = i;
+        while (j < items.size() && resolved[j] == resolved[i]) ++j;
+        runs.push_back({resolved[i], i, j});
+        i = j;
+    }
+    if (paragraph == Dir::Rtl) std::reverse(runs.begin(), runs.end());
     std::string result;
-    for (uint32_t cp : out) appendUtf8(result, cp);
+    for (const Run& r : runs) {
+        if (r.dir != Dir::Rtl) {
+            for (size_t k = r.from; k < r.to; ++k) appendUtf8(result, items[k].cp);
+            continue;
+        }
+        size_t k = r.to;
+        while (k > r.from) {
+            size_t base = k - 1;
+            while (base > r.from && items[base].mark) --base;  // a letter and the marks after it
+            appendUtf8(result, items[base].cp);
+            for (size_t m = base + 1; m < k; ++m) appendUtf8(result, items[m].cp);
+            k = base;
+        }
+    }
     return result;
 }
 }
+
+std::string shapeArabicText(std::string_view text) { return shapeArabic(text); }
 
 struct Font::Impl {
     stbtt_fontinfo info{};
@@ -183,7 +278,8 @@ const Font::Glyph& Font::glyph(uint32_t cp, int px) const {
     Glyph g;
     // Characters the font lacks are skipped instead of drawn as boxes.
     if (cp != ' ' && stbtt_FindGlyphIndex(&impl_->info, static_cast<int>(cp)) == 0) {
-        if (fallback_) return fallback_->glyph(cp, px);
+        // Noto Sans Arabic has a smaller x-height than Inter: drawn 18% larger it reads at the same size.
+        if (fallback_) return fallback_->glyph(cp, px + px * 18 / 100);
         return cache_.emplace(key, std::move(g)).first->second;
     }
     float s = scale(px);
@@ -255,8 +351,7 @@ std::vector<std::string> Font::wrap(std::string_view input, int px, int maxWidth
         if (ch == '\r') continue;
         cleaned += ch == '\t' ? ' ' : ch;
     }
-    const std::string shaped = shapeArabic(cleaned);
-    std::string_view text = shaped;
+    std::string_view text = cleaned;  // logical order: a line is shaped when it is measured or drawn
     std::vector<std::string> lines;
     std::string current;
     size_t i = 0;

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 RafaelNGP
 cmake_minimum_required(VERSION 3.20)
-project(xcloud_ps5 VERSION 1.7.8 LANGUAGES C CXX)
+project(xcloud_ps5 VERSION 1.6.8 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,8 @@ add_library(xcloud_core STATIC
     src/auth/msa.cpp
     src/auth/xbox_live.cpp
     src/auth/auth_manager.cpp
+    src/auth/account_store.cpp
+    src/app/local_pin.cpp
     src/xcloud/gssv.cpp
     src/xcloud/catalog.cpp
     src/xcloud/titlehub.cpp
@@ -147,10 +149,12 @@ add_library(xcloud_appcore OBJECT
     src/app/worker.cpp
     src/app/worker_stream.cpp
     src/app/worker_diagnostics.cpp
+    src/app/presence.cpp
     src/app/stream_screen.cpp
     src/app/price_loop.cpp
     src/app/autoplay.cpp
     src/app/stream_player.cpp
+    src/app/intro_video.cpp
 )
 target_link_libraries(xcloud_appcore PUBLIC xcloud_stream xcloud_media xcloud_ui)
 if(NOT MSVC)

@@ -244,6 +244,10 @@ void onSignal(int sig, siginfo_t* info, void* uctx) {
         pc = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]);
         rbp = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RBP]);
         rsp = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RSP]);
+#elif defined(__aarch64__) && defined(__linux__)
+        pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
+        rbp = static_cast<uintptr_t>(uc->uc_mcontext.regs[29]);
+        rsp = static_cast<uintptr_t>(uc->uc_mcontext.sp);
 #endif
     }
     uintptr_t faultAddr = info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0;

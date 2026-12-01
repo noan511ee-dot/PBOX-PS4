@@ -84,6 +84,7 @@ constexpr Column kGerman = {
     "Abschnitte",
     "Spieleliste wird aktualisiert...",
     "Spielmenü",
+    "Tastatur öffnen",
     "Statistiken",
     "An",
     "Aus",
@@ -335,11 +336,11 @@ constexpr Column kGerman = {
     "Von Wunschliste entfernt",                       // RemovedFromWishlist
     "%s ist im Angebot!",                             // WishlistOnSale
     "%s ist jetzt im Game Pass!",                     // WishlistInGamePass
-    "Projekt unterstützen",                           // SupportProject
-    "PBOX-Entwicklung unterstützen",                 // SupportTitle
-    "PBOX ist ein Open-Source-Projekt, das mit viel Engagement entwickelt wird, um das beste Xbox Cloud Gaming-Erlebnis auf die PlayStation 5 zu bringen. Wenn dir die App gefällt und du die Weiterentwicklung unterstützen möchtest, spendiere mir gerne einen Kaffee auf Ko-Fi!", // SupportMessage
-    "Ko-fi",                                          // SupportKoFi
-    "Mit dem Smartphone scannen",                     // ScanToDonate
+    "Technischer Support",                            // SupportProject
+    "PBOX Technical Support",                         // SupportTitle
+    "Für Hilfe bei Einrichtung, Streaming und Fehlerbehebung kontaktieren Sie PBOX Technical Support auf Telegram. Scannen Sie den QR-Code oder nutzen Sie den Link unten.", // SupportMessage
+    "Telegram",                                       // SupportKoFi
+    "Zum Support scannen",                            // ScanToDonate
     "Ton testen",                                     // TestSound
     "Wunschliste ist leer",                           // WishlistEmpty
     // Loading tips
@@ -347,7 +348,7 @@ constexpr Column kGerman = {
     "USB-Tastatur und -Maus an der Konsole werden in unterstützten Cloud-Spielen unterstützt", // TipKeyboardMouse
     "Kostenlose Spiele, Demos und Store-Angebote direkt in der App-Bibliothek sichern", // TipFreeStore
     "Problem aufgetreten? Öffnen Sie 'Problem melden', um einen QR-Code mit Konsolenprotokollen zu scannen", // TipBugReportQr
-    "Gefällt Ihnen das Projekt? Unterstützen Sie die Weiterentwicklung via Ko-fi in den Einstellungen!", // TipSupportKofi
+    "Brauchen Sie Hilfe? Öffnen Sie PBOX Technical Support in den Einstellungen.", // TipSupportKofi
     "120-Hz-Videoausgabe in den Einstellungen für geringere Anzeigelatenz und flüssigere Steuerung aktivieren", // Tip120HzVideo
     "Stick-Totzone in den Einstellungen kalibrieren, um Stick-Drift zu verhindern und Präzision zu verbessern", // TipAnalogDeadzone
     "Integriertes DualSense-Mikrofon für Party- und Multiplayer-Sprachchat verwenden", // TipDualSenseMic
@@ -383,7 +384,7 @@ constexpr Column kGerman = {
     "Spielt einen Signalton ab, wenn die Wartezeit in der xCloud-Warteschlange endet und das Spiel bereit ist", // SettingDescQueueReady
     "Führt eine Diagnose der Xbox Live-Anmeldung durch und prüft Zugriffstoken, Profil und Abonnements", // SettingDescCheckSignIn
     "Misst Ping (RTT) und Jitter zu Cloud-Gaming-Rechenzentren in mehreren weltweiten Regionen", // SettingDescNetworkTest
-    "Zeigt einen QR-Code, um den Entwickler via Ko-fi zu unterstützen und die Pflege des Projekts zu sichern", // SettingDescSupportProject
+    "Öffnet PBOX Technical Support auf Telegram und zeigt den QR-Code an", // SettingDescSupportProject
     "Neuigkeiten",                                    // WhatsNew
     "Neuigkeiten",                                    // WhatsNewTitle
     "Controller-Lautsprecher",                        // PadSpeakerVolume
@@ -422,7 +423,7 @@ constexpr Column kGerman = {
     "Offline-Modus",                                  // OfflineMode
     "Preview-Funktionen (xCloud)",                    // PreviewFeatures
     "Aktiviert Preview-Client-Funktionen und werbefinanziertes Free-to-Play-Cloud-Streaming für Konten ohne Game Pass.", // SettingDescPreviewFeatures
-    "Erfordert Xbox Game Pass Ultimate für Cloud-Streaming", // GamePassRequired
+    "Für dieses Spiel ist eine geeignete Xbox-Cloud-Zugriffsoption erforderlich", // GamePassRequired
     "In Warteschlange (Wartezeit unbestimmt • wartet seit %s)", // InQueueIndeterminate
     "In Warteschlange (geschätzte Wartezeit: %s • wartet seit %s)", // InQueueEstimated
     "Um kostenlose Spiele außer Fortnite ohne Game Pass zu streamen, aktivieren Sie 'Preview-Funktionen' in den App-Einstellungen und auf xbox.com/play.", // F2pPreviewRequiredDesc
@@ -449,4 +450,7 @@ constexpr Column kGerman = {
     "Entfernen",                                      // RemoveTrophiesConfirm
     "%s Trophäen-Titel aus diesem Profil entfernt.",  // TrophiesRemovedToast
     "Erfolge werden synchronisiert...",               // SyncingTrophies
+    "Scannen Sie den Code mit dem Handy, um die Download-Seite zu öffnen.", // UpdateScan
+    "Das Update erfolgt manuell und sicher: Die App löscht oder ersetzt Ihre installierte Version nie von selbst.", // UpdateManualNote
+    "Neue Version %s - installiert ist %s", // UpdateVersionLine
 };

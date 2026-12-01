@@ -5,8 +5,10 @@
 // owns AuthManager and the GssvClients and does all the network work.
 #include "app/worker_internal.h"
 
+#include "auth/account_store.h"
 #include "app/autoplay.h"
 #include "app/crash_guard.h"
+#include "app/library_refresh.h"
 #include "app/shell.h"
 #include "app/stream_player.h"
 #include "net/http.h"
@@ -97,6 +99,8 @@ std::shared_ptr<Library> currentLibrary() {
 
 std::string g_xblAuth;
 std::string g_xuid;
+std::unique_ptr<auth::AccountStore> s_accounts;
+std::string s_activeAccountId = "legacy";
 
 // The sign-in renewed when it is about to expire (AuthManager::ensureFresh;
 // `force`: a request was refused), before the xCloud calls. What other
@@ -153,6 +157,55 @@ void loadConsoles(auth::AuthManager& am, xcloud::GssvClient& home) {
 std::string g_subscription;
 
 namespace {
+
+void publishAccounts(bool includeLegacy = false, const std::string& legacyName = {}) {
+    if (!g_ui || !s_accounts) return;
+    std::vector<ui::XboxAccountChoice> choices;
+    choices.reserve(s_accounts->accounts().size());
+    for (const auto& account : s_accounts->accounts()) choices.push_back({account.id, account.gamertag, account.gamerpicUrl});
+    if (includeLegacy && !s_accounts->contains("legacy"))
+        choices.push_back({"legacy", legacyName.empty() ? ui::tr(ui::Str::AccountFallbackName) : legacyName, {}});
+    g_ui->setAccounts(std::move(choices), s_activeAccountId);
+}
+
+std::string activeLibraryCachePath() {
+    return auth::AccountStore::libraryCachePath(platform::dataDir(), s_activeAccountId);
+}
+
+void migrateLegacyLibraryCacheForMatchingAccount(const auth::AuthManager& am) {
+    if (s_activeAccountId == "legacy" || !s_accounts || am.profile().xuid.empty()) return;
+    const auto* legacy = s_accounts->find("legacy");
+    if (!legacy || legacy->xuid.empty() || legacy->xuid != am.profile().xuid) return;
+
+    const std::string activePath = activeLibraryCachePath();
+    std::string current;
+    if (activePath.empty() || platform::readFile(activePath, current)) return;
+
+    const std::string legacyPath = auth::AccountStore::libraryCachePath(platform::dataDir(), "legacy");
+    std::string cached;
+    if (!platform::readFile(legacyPath, cached)) return;
+    if (platform::writeFileAtomic(activePath, cached)) {
+        XC_LOGI("library: migrated the previous cache for the matching Xbox account");
+    } else {
+        XC_LOGW("library: could not migrate the previous cache for the matching Xbox account");
+    }
+}
+
+void saveActiveAccount(auth::AuthManager& am) {
+    if (!s_accounts || !am.signedIn() || am.profile().xuid.empty()) return;
+    if (!auth::AccountStore::validId(s_activeAccountId)) s_activeAccountId = "legacy";
+    std::string gamerpicUrl = am.profile().gamerpicUrl;
+    if (gamerpicUrl.empty()) {
+        for (const auto& saved : s_accounts->accounts())
+            if (saved.id == s_activeAccountId) { gamerpicUrl = saved.gamerpicUrl; break; }
+    }
+    auth::AccountEntry entry{s_activeAccountId, am.profile().gamertag, am.profile().xuid, std::move(gamerpicUrl)};
+    if (s_accounts->upsert(entry)) {
+        publishAccounts();
+    } else {
+        XC_LOGW("account index could not be saved; token file remains in local storage");
+    }
+}
 
 bool isDnsOrSinkholeError(const std::string& err) {
     return err.find("DNS lookup failed") != std::string::npos ||
@@ -232,6 +285,7 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         if (!g_autoplay.title.empty()) XC_LOGI("AUTOPLAY END: sign-in failed");
         return;
     }
+    saveActiveAccount(am);
     if (g_autoplay.consoles || g_autoplay.title == "XHOME") {
         // Remote Play probe: the user's own consoles. Not their names nor
         // full ids in the log.
@@ -284,6 +338,107 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
     loadLibrary(am, gssv);
 }
 
+void clearAccountSessionUi() {
+    trophy::cancelTrophySync();
+    stopHydration();
+    setQueueClient(nullptr);
+    {
+        std::lock_guard<std::mutex> lock(s_libraryMutex);
+        s_library.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_argMutex);
+        g_xblAuth.clear();
+        g_xuid.clear();
+    }
+    setPriceAuth({}, {});
+    g_subscription.clear();
+    s_playtimeRemainingSeconds = -1;
+    g_regionFallback.clear();
+    if (g_ui) {
+        g_ui->setProfile({}, {});
+        g_ui->setConsoles({}, false);
+        g_ui->setRows({});
+        g_ui->setOwned({}, {}, false);
+        g_ui->setSearchPools({}, {});
+        g_ui->setSubscription("");
+        g_ui->setPlaytime(-1, -1);
+        g_ui->setLoading(false, 0, 0);
+    }
+}
+
+void resetAccountClients(xcloud::GssvClient& gssv, xcloud::GssvClient& home) {
+    gssv.stopSession();
+    home.stopSession();
+    gssv = xcloud::GssvClient();
+    home = xcloud::GssvClient("xhome");
+}
+
+void activateSavedAccount(auth::AuthManager& am, xcloud::GssvClient& gssv, xcloud::GssvClient& home,
+                          const std::string& id) {
+    if (!s_accounts || (!s_accounts->contains(id) && !(id == "legacy" && am.hasStoredAccount()))) {
+        if (g_ui) g_ui->showToast(ui::tr(ui::Str::AccountUnavailable));
+        return;
+    }
+    if (id == "legacy" && !s_accounts->contains(id)) {
+        s_activeAccountId = "legacy";
+        if (g_ui) g_ui->showSplash(ui::tr(ui::Str::SigningIn));
+        signInAndLoad(am, gssv);
+        if (!g_quit && am.signedIn()) loadConsoles(am, home);
+        return;
+    }
+    if (!s_accounts->setActive(id)) {
+        if (g_ui) g_ui->showError(ui::tr(ui::Str::AccountStoreWriteFailed));
+        return;
+    }
+    clearAccountSessionUi();
+    resetAccountClients(gssv, home);
+    s_activeAccountId = id;
+    am.useStorePath(auth::AccountStore::tokenPath(platform::dataDir(), id));
+    publishAccounts();
+    if (g_ui) g_ui->showSplash(ui::tr(ui::Str::SigningIn));
+    signInAndLoad(am, gssv);
+    if (!g_quit && am.signedIn()) loadConsoles(am, home);
+}
+
+void beginAdditionalAccount(auth::AuthManager& am, xcloud::GssvClient& gssv, xcloud::GssvClient& home) {
+    const std::string id = auth::AccountStore::newId();
+    if (id.empty()) {
+        if (g_ui) g_ui->showError(ui::tr(ui::Str::AccountIdCreationFailed));
+        return;
+    }
+    clearAccountSessionUi();
+    resetAccountClients(gssv, home);
+    s_activeAccountId = id;
+    am.useStorePath(auth::AccountStore::tokenPath(platform::dataDir(), id));
+    publishAccounts();
+    signInAndLoad(am, gssv);
+    if (!g_quit && am.signedIn()) loadConsoles(am, home);
+}
+
+void removeSavedAccount(auth::AuthManager& am, xcloud::GssvClient& gssv, xcloud::GssvClient& home,
+                        const std::string& id) {
+    if (!s_accounts || id.empty() || id != s_activeAccountId || !s_accounts->contains(id)) {
+        if (g_ui) g_ui->showToast(ui::tr(ui::Str::AccountUnavailable));
+        return;
+    }
+    const std::string removedCache = activeLibraryCachePath();
+    if (!s_accounts->remove(id)) {
+        if (g_ui) g_ui->showError(ui::tr(ui::Str::AccountStoreWriteFailed));
+        return;
+    }
+    clearAccountSessionUi();
+    am.signOut();  // removes the selected account's refresh token from this device
+    ::unlink(removedCache.c_str());
+    s_activeAccountId = s_accounts->activeId().empty() ? "legacy" : s_accounts->activeId();
+    resetAccountClients(gssv, home);
+    am.useStorePath(auth::AccountStore::tokenPath(platform::dataDir(), s_activeAccountId));
+    publishAccounts();
+    if (g_ui) g_ui->showSplash(ui::tr(ui::Str::RequestingCode));
+    signInAndLoad(am, gssv);
+    if (!g_quit && am.signedIn()) loadConsoles(am, home);
+}
+
 }  // namespace
 
 void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefresh) {
@@ -294,6 +449,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
     std::string err;
     if (!keepSignedIn(am, gssv, err)) XC_LOGW("sign-in renewal: %s", err.c_str());
     err.clear();
+    migrateLegacyLibraryCacheForMatchingAccount(am);
 
     std::shared_ptr<app::Library> existingLib;
     {
@@ -397,7 +553,7 @@ void loadLibrary(auth::AuthManager& am, xcloud::GssvClient& gssv, bool forceRefr
         }
         s_library = library;
     }
-    library->setCachePath(platform::dataDir() + "/library_cache.json");
+    library->setCachePath(activeLibraryCachePath());
     library->setSubscription(g_subscription);
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -526,8 +682,6 @@ std::mutex g_workerStateMutex;
 std::condition_variable g_workerStateCv;
 int g_workerState = 0;
 platform::Thread g_workerThread;
-platform::Thread g_updateThread;
-bool g_updateCheckStarted = false;
 
 void setWorkerState(int state) {
     {
@@ -538,17 +692,6 @@ void setWorkerState(int state) {
 }
 
 }  // namespace
-
-void startUpdateCheck() {
-    if (g_updateCheckStarted || (!g_autoplay.title.empty() && g_autoplay.title != "UPDATE" &&
-                                 g_autoplay.updateFeed.empty()))
-        return;
-    g_updateCheckStarted = true;
-    platform::startThread(g_updateThread, [] {
-        platform::setThreadAffinity(platform::ThreadRole::Worker, "xcloud_upd");
-        checkForUpdate();
-    }, 512u << 10);
-}
 
 void startWorker() {
     setWorkerState(1);
@@ -608,9 +751,41 @@ void worker() {
         XC_LOGI("AUTOPLAY END: tls check (date %s)", net::todayText().c_str());
         return;
     }
-    auth::AuthManager am(platform::dataDir() + "/account.json");
+    // Check for a new release as soon as the app's worker starts, not after
+    // Xbox sign-in. The request runs separately so neither sign-in nor launch
+    // waits for GitHub; on PS4 the result offers the version, notes and QR.
+    static bool updateChecked = false;
+    static platform::Thread s_updateThread;
+    if (!updateChecked && (g_autoplay.title.empty() || g_autoplay.title == "UPDATE" || !g_autoplay.updateFeed.empty())) {
+        updateChecked = true;
+        if (!platform::startThread(s_updateThread, [] {
+                platform::setThreadAffinity(platform::ThreadRole::Worker, "xcloud_upd");
+                checkForUpdate();
+            }, 512u << 10)) {
+            XC_LOGW("update check: could not start background thread");
+        }
+    }
+    s_accounts = std::make_unique<auth::AccountStore>(platform::dataDir() + "/accounts.json");
+    if (!s_accounts->load()) XC_LOGI("account index: none or unreadable; using the legacy single-account store if present");
+    const std::string previousActiveId = s_accounts->activeId();
+    auth::AuthManager legacyProbe(auth::AccountStore::tokenPath(platform::dataDir(), "legacy"));
+    if (!s_accounts->contains("legacy") && legacyProbe.hasStoredAccount() && !legacyProbe.profile().xuid.empty()) {
+        const auto& profile = legacyProbe.profile();
+        if (s_accounts->upsert({"legacy", profile.gamertag, profile.xuid, profile.gamerpicUrl}) &&
+            !previousActiveId.empty() && previousActiveId != "legacy")
+            s_accounts->setActive(previousActiveId);
+    }
+    s_activeAccountId = s_accounts->activeId().empty() ? "legacy" : s_accounts->activeId();
+    auth::AuthManager am(auth::AccountStore::tokenPath(platform::dataDir(), s_activeAccountId));
+    publishAccounts(s_activeAccountId == "legacy" && am.hasStoredAccount(), am.profile().gamertag);
+    if (g_autoplay.title.empty()) {
+        // Profiles are chosen before sign-in on every normal launch. With no
+        // saved profile, Add Account is the chooser's only first-run action.
+        g_command.store(kNone);
+        if (g_ui) g_ui->showAccountChooser();
+    }
     xcloud::GssvClient gssv, home("xhome");
-    startUpdateCheck();
+    uint64_t nextAutoLibraryRefreshAt = 0;
     for (;;) {
         int cmd = g_command.exchange(kNone);
         g_cancel = false;
@@ -640,34 +815,33 @@ void worker() {
                 if (am.signedIn()) loadLibrary(am, gssv, true);
                 else signInAndLoad(am, gssv);
                 break;
-            case kSignOut:
-                // Nothing of this account stays for the next one: its library
-                // stops loading, its cache goes, the lists empty.
-                trophy::cancelTrophySync();
-                stopHydration();
-                setQueueClient(nullptr);
-                am.signOut();
-                ::unlink((platform::dataDir() + "/library.json").c_str());
-                ::unlink((platform::dataDir() + "/library_cache.json").c_str());
-                {
-                    std::lock_guard<std::mutex> lock(s_libraryMutex);
-                    s_library.reset();
-                }
+            case kSwitchAccount: {
+                std::string id;
                 {
                     std::lock_guard<std::mutex> lock(g_argMutex);
-                    g_xblAuth.clear();
-                    g_xuid.clear();
+                    id = g_accountId;
                 }
-                setPriceAuth({}, {});
-                g_ui->setProfile({}, {});
-                g_ui->setConsoles({}, false);
-                g_ui->setRows({});
-                g_ui->setOwned({}, {}, false);
-                g_ui->setSearchPools({}, {});
-                g_ui->setSubscription("");
-                s_playtimeRemainingSeconds = -1;
-                g_ui->setPlaytime(-1, -1);
-                XC_LOGI("signed out: library and its cache cleared");
+                activateSavedAccount(am, gssv, home, id);
+                break;
+            }
+            case kAddAccount:
+                beginAdditionalAccount(am, gssv, home);
+                break;
+            case kRemoveAccount: {
+                std::string id;
+                {
+                    std::lock_guard<std::mutex> lock(g_argMutex);
+                    id = g_accountId;
+                }
+                removeSavedAccount(am, gssv, home, id);
+                break;
+            }
+            case kSignOut:
+                clearAccountSessionUi();
+                am.signOut();
+                ::unlink(activeLibraryCachePath().c_str());
+                XC_LOGI("signed out: active account cache cleared; other account stores are retained");
+                if (g_ui) g_ui->showSplash(ui::tr(ui::Str::RequestingCode));
                 signInAndLoad(am, gssv);
                 if (!g_quit && am.signedIn()) loadConsoles(am, home);
                 break;
@@ -927,9 +1101,33 @@ void worker() {
                     if (!ok) XC_LOGW("sign-in renewal: %s", err.c_str());
                     nextCheckAt = now + (ok ? 60000 : 300000);  // offline: not every minute
                 }
+                now = platform::nowMs();
+                if (am.signedIn()) {
+                    if (nextAutoLibraryRefreshAt == 0) {
+                        nextAutoLibraryRefreshAt = libraryRefreshDeadline(now);
+                    } else {
+                        const bool onHomeScreen = g_ui && g_ui->screen() == ui::Screen::Home;
+                        const bool hasLibrary = static_cast<bool>(currentLibrary());
+                        const bool commandIdle = g_command.load(std::memory_order_acquire) == kNone &&
+                                                 !g_cancel.load(std::memory_order_acquire) &&
+                                                 !g_quit.load(std::memory_order_acquire);
+                        const bool userIdle = !g_ui || !g_ui->recentlyNavigated(now, 12000);
+                        if (shouldAutoRefreshLibrary(now, nextAutoLibraryRefreshAt, true,
+                                                     onHomeScreen, hasLibrary, commandIdle, userIdle)) {
+                            XC_LOGI("library: scheduled delta refresh on home screen");
+                            loadLibrary(am, gssv, false);
+                            nextAutoLibraryRefreshAt = libraryRefreshDeadline(platform::nowMs());
+                        }
+                    }
+                } else {
+                    nextAutoLibraryRefreshAt = 0;
+                }
                 platform::sleepMs(50);
                 break;
             }
+        }
+        if (cmd != kNone) {
+            nextAutoLibraryRefreshAt = am.signedIn() ? libraryRefreshDeadline(platform::nowMs()) : 0;
         }
     }
     // Closing: the stream (if any) was stopped and its session closed by

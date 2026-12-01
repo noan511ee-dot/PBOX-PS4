@@ -84,6 +84,7 @@ constexpr Column kPortugueseBR = {
     "Seções",
     "Atualizando a lista de jogos...",
     "Menu do jogo",
+    "Abrir teclado",
     "Estatísticas",
     "Ligado",
     "Desligado",
@@ -335,11 +336,11 @@ constexpr Column kPortugueseBR = {
     "Removido da lista de desejos",                   // RemovedFromWishlist
     "%s está em promoção!",                           // WishlistOnSale
     "%s entrou no Game Pass!",                        // WishlistInGamePass
-    "Apoie o projeto",                                // SupportProject
-    "Apoie o Desenvolvimento do PBOX",               // SupportTitle
-    "O PBOX é um projeto de código aberto mantido com dedicação para trazer a melhor experiência do Xbox Cloud Gaming ao PlayStation 5. Se você curte o app e quer apoiar o desenvolvimento contínuo, atualizações e novos recursos, considere me pagar um café no Ko-Fi!", // SupportMessage
-    "Ko-fi",                                          // SupportKoFi
-    "Aponte a câmera do seu celular",                 // ScanToDonate
+    "Suporte técnico",                                // SupportProject
+    "PBOX Technical Support",                         // SupportTitle
+    "Para obter ajuda com configuração, streaming e solução de problemas, fale com PBOX Technical Support no Telegram. Escaneie o QR ou abra o link abaixo.", // SupportMessage
+    "Telegram",                                       // SupportKoFi
+    "Escaneie para falar com o suporte",              // ScanToDonate
     "Testar som",                                     // TestSound
     "A lista de desejos está vazia",                  // WishlistEmpty
     // Loading tips
@@ -347,7 +348,7 @@ constexpr Column kPortugueseBR = {
     "Teclado e mouse USB conectados ao console são suportados em jogos compatíveis da nuvem", // TipKeyboardMouse
     "Adquira jogos gratuitos, demonstrações e confira promoções da loja direto pelo aplicativo", // TipFreeStore
     "Encontrou um problema? Abra Relatar Problema para escanear um QR code com logs do console", // TipBugReportQr
-    "Gostando do app? Apoie o desenvolvimento contínuo via Ko-fi na aba de Configurações!", // TipSupportKofi
+    "Precisa de ajuda? Abra PBOX Technical Support nas Configurações.", // TipSupportKofi
     "Ative a saída de vídeo em 120 Hz nas Configurações para menor latência e resposta mais rápida", // Tip120HzVideo
     "Ajuste a zona morta dos analógicos do DualSense nas Configurações para eliminar drift", // TipAnalogDeadzone
     "Use o microfone integrado do DualSense para bate-papo de voz em grupos e jogos multijogador", // TipDualSenseMic
@@ -383,7 +384,7 @@ constexpr Column kPortugueseBR = {
     "Toca um aviso sonoro característico quando o tempo de espera na fila do xCloud terminar e o jogo iniciar", // SettingDescQueueReady
     "Realiza um diagnóstico completo da autenticação Xbox Live, validando tokens de acesso, perfil e assinaturas", // SettingDescCheckSignIn
     "Mede o ping (RTT) e a variação (jitter) para servidores de jogos em nuvem de várias regiões globais", // SettingDescNetworkTest
-    "Exibe um QR Code para você apoiar o desenvolvedor via Ko-fi e ajudar a manter o projeto ativo e atualizado", // SettingDescSupportProject
+    "Abre PBOX Technical Support no Telegram e exibe o código QR", // SettingDescSupportProject
     "Novidades",                                      // WhatsNew
     "Novidades",                                      // WhatsNewTitle
     "Alto-falante do controle",                       // PadSpeakerVolume
@@ -422,7 +423,7 @@ constexpr Column kPortugueseBR = {
     "Modo offline",                                   // OfflineMode
     "Recursos Preview (xCloud)",                      // PreviewFeatures
     "Ativa identificação de cliente preview e suporte a jogos Free-to-Play com anúncios para contas sem Game Pass.", // SettingDescPreviewFeatures
-    "Requer assinatura Xbox Game Pass Ultimate para streaming na nuvem", // GamePassRequired
+    "Este jogo exige um método elegível de acesso ao Xbox Cloud Gaming", // GamePassRequired
     "Na fila (tempo estimado indeterminado • aguardando há %s)", // InQueueIndeterminate
     "Na fila (tempo estimado: %s • aguardando há %s)", // InQueueEstimated
     "Para transmitir jogos gratuitos além de Fortnite em contas sem Game Pass, ative os 'Recursos Preview' nas Configurações do app e no site xbox.com/play.", // F2pPreviewRequiredDesc
@@ -449,4 +450,7 @@ constexpr Column kPortugueseBR = {
     "Remover",                                        // RemoveTrophiesConfirm
     "Removido(s) %s título(s) de troféus deste perfil.", // TrophiesRemovedToast
     "Sincronizando conquistas...",                    // SyncingTrophies
+    "Escaneie o código com o celular para abrir a página de download.", // UpdateScan
+    "A atualização é manual e segura: o app nunca apaga nem substitui a versão instalada sozinho.", // UpdateManualNote
+    "Nova versão %s - você tem a %s", // UpdateVersionLine
 };

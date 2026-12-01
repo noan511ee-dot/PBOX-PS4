@@ -257,6 +257,33 @@ bool detectXboxByDescriptor(libusb_device* dev, DetectedPad& out) {
     return found;
 }
 
+// A HID report descriptor names a gamepad when its first Usage, under the Generic
+// Desktop page, is Joystick (4) or Game Pad (5). A keyboard (6), a mouse (2), a
+// keypad or anything else is not one: it must never be taken away from the system.
+bool hidDescriptorIsGamepad(const uint8_t* d, size_t len) {
+    uint32_t usagePage = 0;
+    for (size_t i = 0; i < len;) {
+        const uint8_t b = d[i];
+        if (b == 0xFE) {  // a long item: skip it
+            if (i + 1 >= len) break;
+            i += 3 + d[i + 1];
+            continue;
+        }
+        size_t size = b & 3;
+        if (size == 3) size = 4;
+        if (i + 1 + size > len) break;
+        const uint8_t type = (b >> 2) & 3, tag = b >> 4;
+        uint32_t value = 0;
+        for (size_t k = 0; k < size; ++k) value |= static_cast<uint32_t>(d[i + 1 + k]) << (8 * k);
+        if (type == 1 && tag == 0) usagePage = value;  // Global: Usage Page
+        if (type == 2 && tag == 0) return usagePage == 0x01 && (value == 0x04 || value == 0x05);  // Local: Usage
+        i += 1 + size;
+    }
+    return false;
+}
+
+std::set<uint64_t> g_rejectedHid;  // devices looked at and left alone (bus, address, vid, pid)
+
 bool detectGenericHidEndpoints(libusb_device* dev, DetectedPad& out) {
     struct libusb_config_descriptor* cfg = nullptr;
     if (getActiveConfigDescriptor(dev, &cfg) != 0 || !cfg) return false;
@@ -267,7 +294,7 @@ bool detectGenericHidEndpoints(libusb_device* dev, DetectedPad& out) {
         for (int a = 0; a < intf->num_altsetting && !found; ++a) {
             const struct libusb_interface_descriptor* alt = &intf->altsetting[a];
             if (alt->bInterfaceClass != 0x03) continue; // HID
-            if (alt->bInterfaceSubClass == 1 && alt->bInterfaceProtocol == 1) continue; // Skip keyboard
+            if (alt->bInterfaceSubClass == 1) continue; // a boot interface (keyboard or mouse): never a gamepad
 
             uint8_t epIn = 0, epOut = 0;
             for (int k = 0; k < alt->bNumEndpoints; ++k) {
@@ -814,6 +841,9 @@ void scan() {
             }
         }
         if (alreadyOpen) continue;
+        const uint64_t hidKey = (static_cast<uint64_t>(bus) << 56) | (static_cast<uint64_t>(addr) << 48) |
+                                (static_cast<uint64_t>(desc.idVendor) << 32) | (static_cast<uint64_t>(desc.idProduct) << 16);
+        if (g_rejectedHid.count(hidKey)) continue;
 
         DetectedPad det;
         if (!identifyController(dev, desc, det)) continue;
@@ -828,6 +858,24 @@ void scan() {
         if (p_sceUsbdOpen(dev, &h) != 0 || !h) {
             XC_LOGW("usb pad: sceUsbdOpen failed for %s (%04x:%04x)", det.name.c_str(), desc.idVendor, desc.idProduct);
             continue;
+        }
+
+        // An unknown HID device is taken from the system only once its report descriptor
+        // says it is a gamepad: a keyboard or a mouse stays with the console's own driver.
+        if (det.protocol == UsbPadProtocol::GenericHid) {
+            bool verifiedGamepad = false;
+            if (p_sceUsbdControlTransfer) {
+                uint8_t reportDesc[512] = {};
+                int r = p_sceUsbdControlTransfer(h, 0x81, 0x06, 0x2200, det.interfaceNum, reportDesc, sizeof(reportDesc), 300);
+                verifiedGamepad = r > 0 && hidDescriptorIsGamepad(reportDesc, static_cast<size_t>(r));
+            }
+            if (!verifiedGamepad) {
+                XC_LOGI("usb pad: leaving HID device %04x:%04x (interface %u) to the system: not a gamepad", desc.idVendor,
+                        desc.idProduct, det.interfaceNum);
+                p_sceUsbdClose(h);
+                g_rejectedHid.insert(hidKey);
+                continue;
+            }
         }
 
         // Detach secondary composite keyboard if present (prevents OS input hijack)

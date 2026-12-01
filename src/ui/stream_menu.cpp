@@ -15,12 +15,15 @@ namespace xc::ui {
 
 namespace {
 
-constexpr Color kPanel = rgba(24, 24, 24);
+constexpr Color kPanel = rgba(13, 20, 30);
 constexpr Color kWhite = rgba(255, 255, 255);
 constexpr Color kGray = rgba(190, 190, 190);
 constexpr Color kDim = rgba(140, 140, 140);
 constexpr Color kDark = rgba(20, 20, 20);
 constexpr Color kGreen = rgba(16, 124, 16);
+constexpr Color kAccent = rgba(30, 215, 96);
+constexpr Color kYellow = rgba(255, 204, 0);
+constexpr Color kRed = rgba(242, 92, 92);
 constexpr Color kWarnColor = rgba(255, 176, 32);  // the connection warning
 
 // Left to right on the resolution row: SettingsChoice::resolution values.
@@ -87,6 +90,7 @@ void StreamMenu::open(int resolution, bool stats, int sharpness, int deband, int
     padSpeakerVolume_ = std::clamp(padSpeakerVolume, 0, 100);
     selected_ = XboxButton;
     resolution_ = applied_ = resolution;
+    if (!allow1440_ && resolution_ == 2) resolution_ = applied_ = 0;
     resolutionAsked_ = false;
     statsCustomizing_ = false;
     statsCustomIndex_ = 0;
@@ -172,7 +176,7 @@ MenuAction StreamMenu::handle(const NavInput& in) {
     }
     if (selected_ == Resolution && (in.left || in.right)) {
         int pos = 0;
-        int n = 3;  // 720p, 1080p, Best (Auto)
+        int n = allow1440_ ? 3 : 2;  // PS4 is capped at 1080p by its hardware decoder.
         for (int i = 0; i < n; ++i)
             if (kResolutionOrder[i] == resolution_) pos = i;
         pos = in.left ? (pos + n - 1) % n : (pos + 1) % n;
@@ -242,6 +246,7 @@ MenuAction StreamMenu::handle(const NavInput& in) {
     if (!in.accept) return MenuAction::None;
     switch (selected_) {
     case XboxButton: open_ = false; return MenuAction::XboxButton;
+    case KeyboardItem: open_ = false; return MenuAction::Keyboard;
     case Resolution:
         applied_ = resolution_;
         resolutionAsked_ = true;
@@ -254,6 +259,7 @@ MenuAction StreamMenu::handle(const NavInput& in) {
 Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
     Canvas c(kMenuW, kMenuH);
     c.clear(kPanel);
+    c.strokeRect({1, 1, kMenuW - 2, kMenuH - 2}, rgba(255, 255, 255, 30), 1, 18);
     c.fillRect({0, 0, kMenuW, 6}, kGreen);
     constexpr int kPad = 40;
 
@@ -407,9 +413,13 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
         Rect row{kPad - 16, kTop + shown++ * kRowH, kMenuW - 2 * (kPad - 16), kRowH - 4};
         bool sel = i == selected_;
         if (sel) c.fillRect(row, kWhite, 8);
+        else if (i == XboxButton) c.fillRect(row, rgba(30, 215, 96, 42), 8);
+        else if (i == KeyboardItem) c.fillRect(row, rgba(30, 215, 96, 22), 8);
+        else if (i == Leave) c.fillRect(row, rgba(242, 92, 92, 24), 8);
         Color fg = sel ? kDark : kWhite;
         int ty = fonts_.semibold.centeredY(row.y, row.h, kPx);
         const char* label = i == XboxButton            ? tr(Str::MenuXboxButton)
+                            : i == KeyboardItem        ? tr(Str::MenuKeyboard)
                             : i == PlayerItem          ? tr(Str::MenuPlayer)
                             : i == Profile             ? tr(Str::Profile)
                             : i == Stats               ? tr(Str::MenuStats)
@@ -424,7 +434,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
                             : i == GyroLevelItem       ? tr(Str::GyroIntensity)
                             : i == PadSpeakerVolumeItem ? tr(Str::PadSpeakerVolume)
                             : i == TouchpadShortcutsItem ? tr(Str::TouchpadShortcuts)
-                            : homeConsole_             ? tr(Str::MenuEndStream)
+                            : i == Leave                ? (homeConsole_ ? tr(Str::MenuEndStream) : tr(Str::MenuLeave))
                                                        : tr(Str::MenuLeave);
         fonts_.semibold.draw(c, label, row.x + 16, ty, kPx, fg);
         std::string value;
@@ -496,6 +506,7 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
             int w = fonts_.semibold.measure(value, kPx);
             fonts_.semibold.draw(c, value, row.x + row.w - 16 - w, ty, kPx, sel ? kDark : kGray);
         }
+        if (i == Leave) c.fillRect({kPad, row.y + row.h + 3, kMenuW - 2 * kPad, 1}, rgba(255, 255, 255, 42));
     }
     int y = kTop + shown * kRowH + 4;
     if (resolutionAsked_) {
@@ -507,22 +518,26 @@ Canvas StreamMenu::renderMenu(const StreamInfo& info) const {
     // The connection.
     c.fillRect({kPad, y, kMenuW - 2 * kPad, 2}, rgba(60, 60, 60));
     y += 12;
-    auto line = [&](Str label, const std::string& value) {
+    auto line = [&](Str label, const std::string& value, Color quality) {
         fonts_.regular.draw(c, tr(label), kPad, y, 17, kGray);
         int w = fonts_.semibold.measure(value, 17);
-        fonts_.semibold.draw(c, value, kMenuW - kPad - w, y, 17, kWhite);
+        fonts_.semibold.draw(c, value, kMenuW - kPad - w, y, 17, quality);
         y += 22;
     };
     const std::string none = "-";
-    line(Str::StatRegion, info.region.empty() ? none : info.region);
-    line(Str::StatLatency, info.rttMs > 0 ? std::to_string(info.rttMs) + " ms" : none);
-    line(Str::StatBitrate, info.mbps > 0 ? fmt("%.1f Mbps", info.mbps) : none);
+    line(Str::StatRegion, info.region.empty() ? none : info.region, info.region.empty() ? kDim : kAccent);
+    line(Str::StatLatency, info.rttMs > 0 ? std::to_string(info.rttMs) + " ms" : none,
+         info.rttMs <= 0 ? kDim : info.rttMs <= 80 ? kAccent : info.rttMs <= 150 ? kYellow : kRed);
+    line(Str::StatBitrate, info.mbps > 0 ? fmt("%.1f Mbps", info.mbps) : none,
+         info.mbps <= 0 ? kDim : info.mbps >= 8.0 ? kAccent : info.mbps >= 4.0 ? kYellow : kRed);
     std::string frames = info.fps > 0 ? fmt("%.0f fps", info.fps) : none;
     if (info.width > 0) frames = std::to_string(info.width) + "x" + std::to_string(info.height) + "  " + frames;
-    line(Str::StatFrameRate, frames);
-    line(Str::StatLoss, fmt("%.1f %%", info.lossPct));
-    line(Str::StatDecode, info.decodeMs > 0 ? (fmt("%.1f ms", info.decodeMs) + (info.isHwDecode ? " (HW)" : " (SW)")) : none);
-    line(Str::StatOnScreen, info.onScreenMs > 0 ? fmt("%.1f ms", info.onScreenMs) : none);
+    line(Str::StatFrameRate, frames, info.fps <= 0 ? kDim : info.fps >= 55 ? kAccent : info.fps >= 40 ? kYellow : kRed);
+    line(Str::StatLoss, fmt("%.1f %%", info.lossPct), info.lossPct <= 1.0 ? kAccent : info.lossPct <= 3.0 ? kYellow : kRed);
+    line(Str::StatDecode, info.decodeMs > 0 ? (fmt("%.1f ms", info.decodeMs) + (info.isHwDecode ? " (HW)" : " (SW)")) : none,
+         info.decodeMs <= 0 ? kDim : info.decodeMs <= 10 ? kAccent : info.decodeMs <= 20 ? kYellow : kRed);
+    line(Str::StatOnScreen, info.onScreenMs > 0 ? fmt("%.1f ms", info.onScreenMs) : none,
+         info.onScreenMs <= 0 ? kDim : info.onScreenMs <= 50 ? kAccent : info.onScreenMs <= 90 ? kYellow : kRed);
 
     // The controllers: numbered pads, each connected one with its user.
     y += 8;

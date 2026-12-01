@@ -1,59 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
-// PS5-style Home UI skin — modified
 #include "ui/app_ui_internal.h"
+
+#include <cstdio>
+#include <ctime>
 #include "ui/cloud_time.h"
 
 #include <algorithm>
-#include <cmath>
-#include <ctime>
-#include <string>
-#include <vector>
 
 namespace xc::ui {
 
-// PS5 THEME CONSTANTS
-namespace ps5 {
-static const Color kAccent = rgba(0, 112, 209);
-static const Color kAccentHi = rgba(66, 165, 255);
-static const Color kText = rgba(255, 255, 255);
-static const Color kTextDim = rgba(190, 196, 205);
-static const Color kCardBg = rgba(14, 16, 22, 220);
-static const Color kCardLine = rgba(255, 255, 255, 28);
-static const Color kPillBg = rgba(255, 255, 255, 36);
-static const Color kPlayBg = rgba(255, 255, 255, 255);
-static const Color kPlayFg = rgba(10, 12, 18, 255);
-static const Color kTrophy = rgba(255, 196, 64);
-
-constexpr int kTopBarY = 22;
-constexpr int kTabPx = 22;
-constexpr int kRowY = 68;
-constexpr int kTileSmall = 72;
-constexpr int kTileBig = 104;
-constexpr int kTileGap = 14;
-constexpr int kTileRadius = 10;
-constexpr int kHeroPx = 54;
-constexpr int kTagPx = 20;
-constexpr int kCardW = 300;
-constexpr int kCardCoverH = 170;
-constexpr float kAnimSpeed = 0.22f;
-}
-
-static constexpr const char* kPboxUpdatePage =
-    "https://github.com/noan511ee-dot/Xbox-ps4-/releases/latest";
-
-static inline float lerpF(float a, float b, float t) {
-    return a + (b - a) * t;
-}
-
-static inline int lerpI(int a, int b, float t) {
-    return static_cast<int>(std::lround(a + (b - a) * t));
-}
-
 void AppUi::drawPads(Canvas& c) {
-    drawPadRow(c, fonts_.bold, kMargin,
-        kH - 26 - padIconHeight(48), 48, 16, pads_, kBg,
-        fonts_.hasIcons ? &fonts_.icons : nullptr);
+    // Bottom left, on the line of the button hints (which are right-aligned).
+    const int x = screen_ == Screen::Home ? kHomeContentX : kMargin;
+    drawPadRow(c, fonts_.bold, x, kH - 26 - padIconHeight(48), 48, 16, pads_, kBg,
+               fonts_.hasIcons ? &fonts_.icons : nullptr);
 }
 
 bool AppUi::needsRedraw(uint64_t nowMs) const {
@@ -61,148 +22,207 @@ bool AppUi::needsRedraw(uint64_t nowMs) const {
     if (screen_ == Screen::Streaming) return false;
     if (dirty_ || animating_) return true;
     if (mouseCursorVisible_ && nowMs >= mouseCursorVisibleUntil_) return true;
-    if (platform::toastsEnabled() &&
-        platform::toasts().version(nowMs) != toastsDrawn_) return true;
-
-    if (screen_ == Screen::Home &&
-        nowMs / 60000 != lastRender_ / 60000) return true;
-
-    bool spinner = screen_ == Screen::Splash ||
-        screen_ == Screen::SignIn ||
-        screen_ == Screen::Launching ||
-        screen_ == Screen::Updating ||
-        (screen_ == Screen::Settings &&
-        ((tester_ == Tester::SignInCheck && signInCheck_.running) ||
-         (tester_ == Tester::NetworkTest && networkTest_.running)));
-
+    // A desktop's toast came or went (the PS5 sends system notifications).
+    if (platform::toastsEnabled() && platform::toasts().version(nowMs) != toastsDrawn_) return true;
+    // The home's clock: redraw when the minute changes.
+    if (screen_ == Screen::Home && nowMs / 60000 != lastRender_ / 60000) return true;
+    // Spinners keep moving (about 30 fps is enough).
+    bool spinner = screen_ == Screen::Splash || screen_ == Screen::SignIn || screen_ == Screen::Launching ||
+                   screen_ == Screen::Updating ||
+                   (screen_ == Screen::Settings && ((tester_ == Tester::SignInCheck && signInCheck_.running) ||
+                                                    (tester_ == Tester::NetworkTest && networkTest_.running)));
     return spinner && nowMs - lastRender_ >= 33;
 }
 
-void AppUi::drawCentered(Canvas& c, const Font& f,
-    const std::string& text, int y, int px, Color color) {
-    f.draw(c, text, (kW - f.measure(text, px)) / 2,
-        y, px, color);
+void AppUi::drawCentered(Canvas& c, const Font& f, const std::string& text, int y, int px, Color color) {
+    f.draw(c, text, (kW - f.measure(text, px)) / 2, y, px, color);
 }
 
 void AppUi::drawBackground(Canvas& c) {
-    c.gradientV({0, 0, kW, kH}, rgba(8, 18, 38), kBg);
+    c.gradientV({0, 0, kW, kH}, rgba(24, 28, 24), kBg);
 }
 
-void AppUi::drawLogo(Canvas& c, float cx, float cy, float r) {
-    drawBrandMark(c, cx, cy, r);
-}
+void AppUi::drawLogo(Canvas& c, float cx, float cy, float r) { drawBrandMark(c, cx, cy, r); }
 
 void AppUi::drawGamerscoreBadge(Canvas& c, float cx, float cy, float r) {
+    // A filled disc with a "G" cut out of it, drawn from shapes (a letter of
+    // the font never sits in the middle of a circle): a ring open at the
+    // upper right, and its bar from the centre to the ring.
     c.fillCircle(cx, cy, r, kGray);
-    const float ring = r * 0.56f;
-    const float t = r * 0.24f;
-    const float kGap = 0.95f;
+    const float ring = r * 0.56f, t = r * 0.24f;
+    const float kGap = 0.95f;  // radians left open, above 3 o'clock
     c.strokeArc(cx, cy, ring, t, 0.0f, 6.2832f - kGap, kBg);
-    c.line(cx + r * 0.05f, cy,
-        cx + ring + t * 0.5f, cy, t, kBg);
+    c.line(cx + r * 0.05f, cy, cx + ring + t * 0.5f, cy, t, kBg);
 }
 
+// The account's cloud time (Xbox limits it each month since November 2026),
+// under the brand name: the left side, the account's own (name, score, plan)
+// being on the right. What is left of the month's hours and a bar; orange
+// from 2 h left, red at none. An unlimited account says so; nothing when it
+// is not known.
 void AppUi::drawCloudTime(Canvas& c, int x, int y) {
     constexpr int kPx = 15, kLineH = 20;
     const int ty = fonts_.semibold.centeredY(y, kLineH, kPx);
     const float iconY = y + kLineH / 2.0f;
-
     if (playtimeUnlimited_) {
         drawClockIcon(c, x + 7.0f, iconY, 7.0f, kGray);
-        fonts_.semibold.draw(c, tr(Str::CloudTimeUnlimited),
-            x + 20, ty, kPx, kGray);
+        fonts_.semibold.draw(c, tr(Str::CloudTimeUnlimited), x + 20, ty, kPx, kGray);
         return;
     }
-
     if (playtimeRemaining_ < 0) return;
-
-    const Color col = playtimeRemaining_ <= 0
-        ? rgba(240, 100, 100)
-        : playtimeRemaining_ < 7260
-        ? rgba(255, 160, 40) : kGray;
-
+    const Color col = playtimeRemaining_ <= 0      ? rgba(240, 100, 100)
+                      : playtimeRemaining_ < 7260 ? rgba(255, 160, 40)
+                                                   : kGray;
     drawClockIcon(c, x + 7.0f, iconY, 7.0f, col);
-
-    int end = fonts_.semibold.draw(c,
-        trf(Str::CloudTimeLeft, formatCloudTime(playtimeRemaining_)),
-        x + 20, ty, kPx, col);
-
+    int end = fonts_.semibold.draw(c, trf(Str::CloudTimeLeft, formatCloudTime(playtimeRemaining_)), x + 20, ty, kPx, col);
     if (playtimeMax_ <= 0) return;
-
-    end = fonts_.semibold.draw(c,
-        " " + trf(Str::CloudTimeOf, formatCloudTime(playtimeMax_)),
-        end, ty, kPx, kDim);
-
-    const int w = std::max(
-        fonts_.semibold.measure(tr(Str::CloudGaming), 22), end - x);
-
+    end = fonts_.semibold.draw(c, " " + trf(Str::CloudTimeOf, formatCloudTime(playtimeMax_)), end, ty, kPx, kDim);
+    // As wide as the brand name, or the line when that is longer.
+    const int w = std::max(fonts_.semibold.measure(tr(Str::CloudGaming), 22), end - x);
     const Rect bar{x, y + kLineH + 2, w, 4};
     c.fillRect(bar, rgba(255, 255, 255, 36), 2);
-
-    const double f = std::clamp(
-        static_cast<double>(playtimeRemaining_) /
-        static_cast<double>(playtimeMax_), 0.0, 1.0);
-
-    if (const int fw = static_cast<int>(w * f + 0.5); fw > 0)
-        c.fillRect({x, bar.y, std::max(fw, 4), bar.h}, col, 2);
+    const double f = std::clamp(static_cast<double>(playtimeRemaining_) / static_cast<double>(playtimeMax_), 0.0, 1.0);
+    if (const int fw = static_cast<int>(w * f + 0.5); fw > 0) c.fillRect({x, bar.y, std::max(fw, 4), bar.h}, col, 2);
 }
 
+namespace {
+
+// "10:41 pm" in the console's local time. A PS4 homebrew app often sees UTC
+// only: <data dir>/clock_offset.txt (hours from UTC, e.g. 3) then sets the zone.
+std::string clockText() {
+    static bool loaded = false;
+    static bool haveOffset = false;
+    static int offsetMin = 0;
+    if (!loaded) {
+        loaded = true;
+        if (FILE* f = std::fopen((platform::dataDir() + "/clock_offset.txt").c_str(), "r")) {
+            double h = 0;
+            if (std::fscanf(f, "%lf", &h) == 1 && h > -15 && h < 15) {
+                haveOffset = true;
+                offsetMin = static_cast<int>(std::lround(h * 60.0));
+            }
+            std::fclose(f);
+        }
+    }
+    std::time_t now = std::time(nullptr);
+    std::tm tmv{};
+    if (haveOffset) {
+        now += static_cast<std::time_t>(offsetMin) * 60;
+        gmtime_r(&now, &tmv);
+    } else {
+        localtime_r(&now, &tmv);
+    }
+    int h12 = tmv.tm_hour % 12 == 0 ? 12 : tmv.tm_hour % 12;
+    char buf[24];
+    std::snprintf(buf, sizeof buf, "%d:%02d %s", h12, tmv.tm_min, tmv.tm_hour >= 12 ? "pm" : "am");
+    return buf;
+}
+
+// The header's round-button icons, drawn from shapes (no icon font needed).
+void drawNavIcon(Canvas& c, int kind, float cx, float cy, Color col) {
+    switch (kind) {
+    case 0:  // home
+        c.line(cx - 15.0f, cy - 1.0f, cx, cy - 14.0f, 3.2f, col);
+        c.line(cx + 15.0f, cy - 1.0f, cx, cy - 14.0f, 3.2f, col);
+        c.strokeRect({static_cast<int>(cx) - 10, static_cast<int>(cy) - 2, 20, 16}, col, 3, 2);
+        c.fillRect({static_cast<int>(cx) - 3, static_cast<int>(cy) + 5, 6, 9}, col, 1);
+        break;
+    case 1:  // library (2x2 tiles)
+        for (int i = 0; i < 4; ++i)
+            c.fillRect({static_cast<int>(cx) - 13 + (i % 2) * 14, static_cast<int>(cy) - 13 + (i / 2) * 14, 12, 12}, col, 3);
+        break;
+    case 2:  // controller / consoles
+        c.strokeRect({static_cast<int>(cx) - 16, static_cast<int>(cy) - 9, 32, 20}, col, 2, 8);
+        c.line(cx - 11.0f, cy, cx - 5.0f, cy, 2.6f, col);
+        c.line(cx - 8.0f, cy - 3.0f, cx - 8.0f, cy + 3.0f, 2.6f, col);
+        c.fillCircle(cx + 7.0f, cy - 2.0f, 2.0f, col);
+        c.fillCircle(cx + 12.0f, cy + 2.0f, 2.0f, col);
+        break;
+    case 3:  // search
+        c.strokeCircle(cx - 3.0f, cy - 3.0f, 10.0f, 3.2f, col);
+        c.line(cx + 4.5f, cy + 4.5f, cx + 13.0f, cy + 13.0f, 3.6f, col);
+        break;
+    case 4:  // Xbox accounts: a head and shoulders
+        c.strokeCircle(cx, cy - 7.0f, 5.5f, 2.8f, col);
+        c.strokeArc(cx, cy + 13.0f, 13.0f, 2.8f, 3.1416f, 3.1416f, col);
+        c.line(cx - 13.0f, cy + 13.0f, cx - 13.0f, cy + 8.0f, 2.8f, col);
+        c.line(cx + 13.0f, cy + 13.0f, cx + 13.0f, cy + 8.0f, 2.8f, col);
+        break;
+    case 6:  // recent activity: a clock
+        c.strokeCircle(cx, cy, 13.0f, 2.6f, col);
+        c.line(cx, cy, cx, cy - 7.0f, 2.8f, col);
+        c.line(cx, cy, cx + 7.0f, cy + 4.0f, 2.8f, col);
+        break;
+    default:  // settings: a gear
+        for (int i = 0; i < 8; ++i) {
+            const float a = static_cast<float>(i) * 0.7853982f;
+            c.line(cx + std::cos(a) * 10.0f, cy + std::sin(a) * 10.0f, cx + std::cos(a) * 15.0f, cy + std::sin(a) * 15.0f, 4.6f, col);
+        }
+        c.strokeCircle(cx, cy, 10.0f, 3.4f, col);
+        c.strokeCircle(cx, cy, 3.6f, 2.6f, col);
+        break;
+    }
+}
+
+}  // namespace
+
 void AppUi::drawTopBar(Canvas& c) {
-    const bool hasCloudTime = playtimeUnlimited_ || playtimeRemaining_ >= 0;
-    drawLogo(c, kMargin + 22, 72, 22);
+    if (screen_ == Screen::Home && !searching_) {
+        c.fillRect({0, 0, kW, 98}, rgba(7, 10, 16, 100));
+        const Rect back{kHomeContentX + 2, 24, 52, 56};
+        c.fillRect(back, rgba(255, 255, 255, 22), 18);
+        c.line(back.x + 31.0f, back.y + 17.0f, back.x + 20.0f, back.y + 28.0f, 2.8f, kWhite);
+        c.line(back.x + 20.0f, back.y + 28.0f, back.x + 31.0f, back.y + 39.0f, 2.8f, kWhite);
+        c.line(back.x + 21.0f, back.y + 28.0f, back.x + 39.0f, back.y + 28.0f, 2.8f, kWhite);
 
-    if (hasCloudTime) {
-        fonts_.semibold.draw(c, tr(Str::CloudGaming), kMargin + 64, 45, 22, kWhite);
-        drawCloudTime(c, kMargin + 64, 73);
-    } else {
-        fonts_.semibold.draw(c, tr(Str::CloudGaming), kMargin + 64, 60, 22, kWhite);
+        Rect search = dashboardSearchRect();
+        c.fillRect(search, rgba(255, 255, 255, 24), search.h / 2);
+        c.strokeRect(search, rgba(255, 255, 255, 34), 1, search.h / 2);
+        drawNavIcon(c, 3, search.x + 28.0f, search.y + search.h / 2.0f, kGray);
+        fonts_.regular.draw(c, "Search games", search.x + 55, search.y + 18, 20, kGray);
+
+        Rect support = dashboardSupportRect();
+        c.fillRect(support, rgba(43, 211, 151, 34), support.h / 2);
+        c.strokeRect(support, rgba(71, 231, 174, 180), 1, support.h / 2);
+        c.fillCircle(support.x + 26.0f, support.y + support.h / 2.0f, 8.0f, rgba(71, 231, 174));
+        fonts_.semibold.draw(c, "Support PBOX", support.x + 46, support.y + 17, 19, kWhite);
+
+        int connected = 0;
+        for (const auto& pad : pads_) if (pad.connected) ++connected;
+        const int statusX = support.x + support.w + 32;
+        c.fillRect({statusX, 24, 210, 56}, rgba(255, 255, 255, 18), 22);
+        drawNavIcon(c, 2, statusX + 31.0f, 52.0f, kGray);
+        c.fillCircle(statusX + 58.0f, 41.0f, 4.5f, connected ? kGreen : rgba(220, 160, 70));
+        fonts_.semibold.draw(c, connected ? "Controller ready" : "No controller", statusX + 72, 42, 16, kGray);
+
+        Rect account = dashboardAccountRect();
+        c.fillRect(account, rgba(255, 255, 255, 20), 18);
+        const int avatarSize = 48, avatarX = account.x + 12, avatarY = account.y + 10;
+        if (auto pic = images_.get(gamerpicUrl_, avatarSize, avatarSize)) c.drawImage(*pic, avatarX, avatarY, 255, -1);
+        else c.fillCircle(avatarX + avatarSize / 2.0f, avatarY + avatarSize / 2.0f, avatarSize / 2.0f, kPanel);
+        const int nameX = avatarX + avatarSize + 12;
+        fonts_.semibold.draw(c, gamertag_.empty() ? "PBOX Player" : fonts_.semibold.fit(gamertag_, 20, 172), nameX, account.y + 11, 20, kWhite);
+        std::string scoreLine = gamerscore_.empty() ? "PBOX account" : gamerscore_ + " gamerscore";
+        if (!subscription_.empty()) scoreLine += "  ·  " + subscription_;
+        fonts_.regular.draw(c, fonts_.regular.fit(scoreLine, 14, account.w - 82), nameX, account.y + 38, 14, kDim);
+        return;
     }
-
-    int x = kW - kMargin;
-    constexpr int kAvatar = 52;
-    x -= kAvatar;
+    // The player at the left, as the Xbox dashboard shows them: picture, name,
+    // then the gamerscore and the plan. The clock (and the cloud time left) at the right.
+    constexpr int kAvatar = kHomeAvatarSize, kAx = kHomeContentX, kAy = kHomeAvatarY;
     if (auto pic = images_.get(gamerpicUrl_, kAvatar, kAvatar)) {
-        c.drawImage(*pic, x, 46, 255, -1);
+        c.drawImage(*pic, kAx, kAy, 255, -1);
     } else {
-        c.fillCircle(x + kAvatar / 2.0f, 72, kAvatar / 2.0f, kPanel);
+        c.fillCircle(kAx + kAvatar / 2.0f, kAy + kAvatar / 2.0f, kAvatar / 2.0f, kPanel);
     }
+    const int tx = kAx + kAvatar + 18;
     if (!gamertag_.empty()) {
-        // The name; under it the gamerscore (its badge and the number, the
-        // thousands grouped as the language writes them) and the Game Pass
-        // plan, right-aligned to the picture as the Xbox app shows them.
         bool isFree = subscription_.empty() || (subscription_ != "GamePass" && xcloud::planTier(subscription_) == 0);
         bool second = !gamerscore_.empty() || !subscription_.empty() || isFree;
-        int w = fonts_.semibold.measure(gamertag_, 22);
-        fonts_.semibold.draw(c, gamertag_, x - 16 - w, second ? 44 : 59, 22, kWhite);
-        int right = x - 16;
-        constexpr int kLineY = 76, kLineH = 22, kLinePx = 17;
+        fonts_.semibold.draw(c, gamertag_, tx, second ? 18 : 34, 26, kWhite);
+        int x = tx;
+        constexpr int kLineY = 50, kLineH = 22, kLinePx = 17;
         const float midY = kLineY + kLineH / 2.0f;
-        if (!subscription_.empty()) {
-            // "GAME PASS", and the plan in an outlined box when it is known
-            // ("GamePass": a member, the plan not known).
-            int left = right;
-            if (subscription_ != "GamePass") {
-                std::string plan = subscription_;
-                for (auto& ch : plan) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-                int pw = fonts_.bold.measure(plan, 11);
-                Rect box{right - pw - 10, static_cast<int>(midY) - 8, pw + 10, 16};
-                c.strokeRect(box, kGray, 1, 2);
-                fonts_.bold.draw(c, plan, box.x + 5, fonts_.bold.centeredY(box.y, box.h, 11), 11, kGray);
-                left = box.x - 6;
-            }
-            const char* gp = "GAME PASS";
-            int gw = fonts_.semibold.measure(gp, 14);
-            fonts_.semibold.draw(c, gp, left - gw, fonts_.semibold.centeredY(kLineY, kLineH, 14), 14, kGray);
-            right = left - gw - 16;
-        } else if (isFree) {
-            const char* freeLabel = "FREE";
-            int fw = fonts_.bold.measure(freeLabel, 11);
-            Rect box{right - fw - 12, static_cast<int>(midY) - 8, fw + 12, 16};
-            c.fillRect(box, rgba(255, 255, 255, 20), 4);
-            c.strokeRect(box, rgba(160, 160, 175, 180), 1, 4);
-            fonts_.bold.draw(c, freeLabel, box.x + 6, fonts_.bold.centeredY(box.y, box.h, 11), 11, rgba(220, 225, 235, 255));
-            right = box.x - 12;
-        }
         if (!gamerscore_.empty()) {
             std::string n;
             const char* sep = language() == Language::English ? "," : ".";
@@ -210,13 +230,52 @@ void AppUi::drawTopBar(Canvas& c) {
                 if (i && (gamerscore_.size() - i) % 3 == 0) n += sep;
                 n += gamerscore_[i];
             }
-            int nw = fonts_.semibold.measure(n, kLinePx);
-            int nx = right - nw;
-            fonts_.semibold.draw(c, n, nx, fonts_.semibold.centeredY(kLineY, kLineH, kLinePx), kLinePx, kGray);
-            drawGamerscoreBadge(c, nx - 13.0f, midY, 8.5f);
-            right = nx - 26;
+            drawGamerscoreBadge(c, x + 8.5f, midY, 8.5f);
+            x += 22;
+            x = fonts_.semibold.draw(c, n, x, fonts_.semibold.centeredY(kLineY, kLineH, kLinePx), kLinePx, kGray) + 18;
+        }
+        if (!subscription_.empty()) {
+            const char* gp = "GAME PASS";
+            x = fonts_.semibold.draw(c, gp, x, fonts_.semibold.centeredY(kLineY, kLineH, 14), 14, kGray) + 8;
+            if (subscription_ != "GamePass") {
+                std::string plan = subscription_;
+                for (auto& ch : plan) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                int pw = fonts_.bold.measure(plan, 11);
+                Rect box{x, static_cast<int>(midY) - 8, pw + 10, 16};
+                c.strokeRect(box, kGray, 1, 2);
+                fonts_.bold.draw(c, plan, box.x + 5, fonts_.bold.centeredY(box.y, box.h, 11), 11, kGray);
+            }
+        } else if (isFree) {
+            const char* freeLabel = "FREE";
+            int fw = fonts_.bold.measure(freeLabel, 11);
+            Rect box{x, static_cast<int>(midY) - 8, fw + 12, 16};
+            c.fillRect(box, rgba(255, 255, 255, 20), 4);
+            c.strokeRect(box, rgba(160, 160, 175, 180), 1, 4);
+            fonts_.bold.draw(c, freeLabel, box.x + 6, fonts_.bold.centeredY(box.y, box.h, 11), 11, rgba(220, 225, 235, 255));
         }
     }
+
+    const bool showHomeActions = screen_ == Screen::Home && !searching_ && !accountManagerOpen_ &&
+                                 !startupAccountChooser_;
+    // Compact top actions mirror the dashboard reference and reuse the existing
+    // search/settings routes; their hit rectangles are shared with app_ui_input.
+    if (showHomeActions) {
+        for (int i = 0; i < 2; ++i) {
+            const Rect r = homeTopActionRect(i);
+            c.fillRect(r, rgba(255, 255, 255, 24), r.w / 2);
+            c.strokeRect(r, rgba(255, 255, 255, 62), 1, r.w / 2);
+            drawNavIcon(c, i == 0 ? 3 : 5, r.x + r.w / 2.0f, r.y + r.h / 2.0f,
+                        rgba(235, 241, 248));
+        }
+    }
+
+    // Keep the clock aligned with the compact header controls.
+    const std::string clock = clockText();
+    constexpr int kClockPx = 28;
+    const int cw = fonts_.semibold.measure(clock, kClockPx);
+    const int cxr = showHomeActions ? homeTopActionRect(0).x - 20 - cw : kW - kMargin - cw;
+    fonts_.semibold.draw(c, clock, cxr, fonts_.semibold.centeredY(50, 36, kClockPx), kClockPx, kWhite);
+    if (playtimeUnlimited_ || playtimeRemaining_ >= 0) drawCloudTime(c, std::min(cxr - 40, kW - kMargin - 250), 96);
 }
 
 void AppUi::drawHints(Canvas& c, const std::vector<std::pair<int, const char*>>& hints) {
@@ -355,12 +414,15 @@ bool AppUi::drawHero(Canvas& c, uint64_t nowMs, const std::string& url, bool det
         prevHeroUrl_.clear();  // nothing on screen to fade from any more
     }
     // Darken towards the left (text) and the bottom (rows).
-    c.gradientH({0, 0, details ? 1400 : 1200, kH}, rgba(0, 0, 0, details ? 240 : 225), rgba(0, 0, 0, 0));
     if (details) {
+        c.gradientH({0, 0, 1400, kH}, rgba(0, 0, 0, 240), rgba(0, 0, 0, 0));
         c.gradientV({0, 640, kW, 440}, withAlpha(kBg, 0), withAlpha(kBg, 230));
     } else {
-        c.gradientV({0, 360, kW, 420}, withAlpha(kBg, 0), kBg);
-        c.fillRect({0, 780, kW, kH - 780}, kBg);
+        // The home keeps the art bright, as the Xbox dashboard does: a light
+        // shade at the left and a fade into the rows at the bottom.
+        c.gradientH({0, 0, 900, kH}, rgba(0, 0, 0, 100), rgba(0, 0, 0, 0));
+        c.gradientV({0, 380, kW, 520}, withAlpha(kBg, 0), withAlpha(kBg, 244));
+        c.fillRect({0, 900, kW, kH - 900}, kBg);
     }
     c.gradientV({0, 0, kW, 160}, rgba(0, 0, 0, 150), rgba(0, 0, 0, 0));
     return current != nullptr;
@@ -457,51 +519,175 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
 }
 
 void AppUi::drawTabs(Canvas& c) {
-    // Home chrome inspired by the supplied console dashboard reference:
-    // Games/Media sit on the left, while the real PBOX tabs remain available
-    // beside them so navigation and accessibility are not lost.
-    // A translucent chrome band makes the Games/Media dashboard hierarchy
-    // visible over any downloaded hero artwork without adding a new asset or
-    // a costly blur pass.
-    c.fillRect({0, 0, kW, 112}, rgba(4, 7, 16, 132));
-    const char* labels[3] = {tr(Str::TabGamePass), tr(Str::YourGames), tr(Str::TabConsoles)};
-    constexpr int kPx = 18, kPad = 18, kGap = 8, kH = 36, kY = 54;
-    int widths[3], total = 0;
-    for (int i = 0; i < 3; ++i) {
-        widths[i] = fonts_.semibold.measure(labels[i], kPx) + 2 * kPad;
-        total += widths[i] + (i ? kGap : 0);
-    }
-    const int gamesW = fonts_.bold.measure("Games", 30);
-    const int mediaW = fonts_.regular.measure("Media", 30);
-    fonts_.bold.draw(c, "Games", kMargin, 42, 30, kWhite);
-    fonts_.regular.draw(c, "Media", kMargin + gamesW + 54, 42, 30, kGray);
-    c.fillRect({kMargin, 82, gamesW + 12, 3}, ps5::kAccentHi, 2);
+    if (screen_ == Screen::Home) {
+        c.gradientV({0, 0, kHomeSidebarW, kH}, rgba(13, 22, 34, 248), rgba(6, 11, 19, 252));
+        c.fillRect({kHomeSidebarW - 1, 0, 1, kH}, rgba(103, 173, 151, 54));
+        drawLogo(c, sidebarCollapsed_ ? 42.0f : 42.0f, 42.0f, 22.0f);
+        if (!sidebarCollapsed_) fonts_.bold.draw(c, "PBOX", 76, 28, 25, kWhite);
+        // Notification bell; the badge is deliberately neutral until an actual
+        // notification feed exists, so the UI does not imply unread items.
+        const float bellX = sidebarCollapsed_ ? 42.0f : 214.0f;
+        c.strokeArc(bellX, 42.0f, 10.0f, 2.4f, 3.55f, 2.32f, kGray);
+        c.line(bellX - 10.0f, 44.0f, bellX - 10.0f, 50.0f, 2.2f, kGray);
+        c.line(bellX + 10.0f, 44.0f, bellX + 10.0f, 50.0f, 2.2f, kGray);
+        c.line(bellX - 11.0f, 51.0f, bellX + 11.0f, 51.0f, 2.2f, kGray);
+        c.fillCircle(bellX, 55.0f, 2.4f, kGray);
+        c.fillRect({18, 80, kHomeSidebarW - 36, 1}, rgba(255, 255, 255, 32));
 
-    // Keep the native PBOX navigation visible as a compact second-level rail.
-    // It maps to the existing tabs, so no visual item is a fake launch target.
-    const int railY = 92;
-    c.fillRect({kMargin + gamesW + 54, railY, mediaW + 12, 2}, rgba(255, 255, 255, 70), 1);
-
-    int x = kMargin + gamesW + mediaW + 110;
-    auto shoulder = [&](const char* name, int cx) {
-        Rect r{cx - 18, kY + 5, 36, 26};
-        c.fillRect(r, rgba(255, 255, 255, 26), 7);
-        fonts_.bold.draw(c, name, cx - fonts_.bold.measure(name, 14) / 2,
-                         fonts_.bold.centeredY(r.y, r.h, 14), 14, kGray);
-    };
-    shoulder(g_keyboardHints ? "Q" : buttonName(g_glyphStyle, PadButton::L1), x - 40);
-    for (int i = 0; i < 3; ++i) {
-        bool on = static_cast<int>(tab_) == i;
-        Rect r{x, kY, widths[i], kH};
-        if (on) {
-            c.fillRect({r.x + 8, r.y + r.h - 3, r.w - 16, 3}, ps5::kAccentHi, 2);
-            c.fillRect({r.x, r.y, r.w, r.h}, rgba(255, 255, 255, 18), 8);
+        const char* labels[kNavCount] = {"Home", "Library", "Friends", "Recents"};
+        const int icons[kNavCount] = {0, 1, 4, 6};
+        const int active = searching_ ? 5 : accountManagerOpen_ ? 6 : tab_ == Tab::Consoles ? 4 : dashboardPage_;
+        for (int i = 0; i < kNavCount; ++i) {
+            const NavSlot slot = homeNavSlot(i, sidebarCollapsed_);
+            if (slot.w <= 0 || slot.h <= 0) continue;
+            const bool selected = i == active;
+            if (selected) {
+                c.fillRect({slot.x, slot.y, slot.w, slot.h}, rgba(37, 214, 157, 24), 14);
+                c.fillRect({slot.x, slot.y + 10, 4, slot.h - 20}, rgba(65, 229, 170), 2);
+            }
+            if (navFocus_ == i) c.strokeRect({slot.x, slot.y, slot.w, slot.h}, rgba(147, 251, 215, 210), 2, 14);
+            if (i < 2) {
+                const float cx = slot.x + (sidebarCollapsed_ ? slot.w / 2.0f : 28.0f);
+                drawNavIcon(c, icons[i], cx, slot.y + slot.h / 2.0f, selected || navFocus_ == i ? kWhite : rgba(205, 216, 228, 210));
+                if (!sidebarCollapsed_) fonts_.semibold.draw(c, labels[i], slot.x + 58, slot.y + 16, 17,
+                                                              selected || navFocus_ == i ? kWhite : kGray);
+            }
         }
-        fonts_.semibold.draw(c, labels[i], x + kPad,
-                             fonts_.semibold.centeredY(kY, kH, kPx), kPx, on ? kWhite : kGray);
-        x += widths[i] + kGap;
+
+        if (!sidebarCollapsed_) {
+            const std::string friendTitle = tr(Str::FriendsPlayingNow);
+            auto friends = std::find_if(rows_.begin(), rows_.end(), [&](const GameRow& row) { return row.title == friendTitle; });
+            const NavSlot friendSlot = homeNavSlot(2);
+            const Rect friendRect{friendSlot.x, friendSlot.y, friendSlot.w, friendSlot.h};
+            if (dashboardPage_ == 2) c.fillRect(friendRect, rgba(37, 214, 157, 24), 14);
+            if (navFocus_ == 2) c.strokeRect(friendRect, rgba(147, 251, 215, 210), 2, 14);
+            fonts_.bold.draw(c, "FRIENDS", 22, 744, 12, dashboardPage_ == 2 ? kWhite : kDim);
+            if (friends != rows_.end()) {
+                int shown = 0;
+                std::set<std::string> names;
+                for (const auto& game : friends->tiles) {
+                    for (const auto& person : game.friends) {
+                        if (person.gamertag.empty() || !names.insert(person.gamertag).second) continue;
+                        if (shown >= 5) break;
+                        const int size = 36, ax = 22 + shown * 42, ay = 768;
+                        if (auto avatar = images_.get(person.gamerpicUrl, size, size)) c.drawImage(*avatar, ax, ay, 255, 18);
+                        else c.fillCircle(ax + size / 2.0f, ay + size / 2.0f, size / 2.0f, kPanel);
+                        c.strokeCircle(ax + size / 2.0f, ay + size / 2.0f, size / 2.0f + 1.5f, 1.5f, rgba(255, 255, 255, 80));
+                        c.fillCircle(ax + size - 1.0f, ay + size - 1.0f, 5.0f, kGreen);
+                        ++shown;
+                    }
+                    if (shown >= 5) break;
+                }
+                if (shown == 0) fonts_.regular.draw(c, "No friends online", 22, 778, 13, kDim);
+            } else {
+                fonts_.regular.draw(c, "No friends online", 22, 778, 13, kDim);
+            }
+
+            const NavSlot recentSlot = homeNavSlot(3);
+            const Rect recentRect{recentSlot.x, recentSlot.y, recentSlot.w, recentSlot.h};
+            if (dashboardPage_ == 3) c.fillRect(recentRect, rgba(37, 214, 157, 24), 14);
+            if (navFocus_ == 3) c.strokeRect(recentRect, rgba(147, 251, 215, 210), 2, 14);
+            fonts_.bold.draw(c, "RECENTS", 22, 850, 12, dashboardPage_ == 3 ? kWhite : kDim);
+            const std::string recentTitle = tr(Str::JumpBackIn);
+            auto recent = std::find_if(rows_.begin(), rows_.end(), [&](const GameRow& row) { return row.title == recentTitle; });
+            if (recent != rows_.end() && !recent->tiles.empty()) {
+                const int count = std::min<int>(2, static_cast<int>(recent->tiles.size()));
+                for (int i = 0; i < count; ++i) {
+                    const GameTile& tile = recent->tiles[static_cast<size_t>(i)];
+                    Rect cover{22, 868 + i * 58, 38, 38};
+                    if (auto art = images_.get(tile.tileUrl, cover.w, cover.h)) c.drawImage(*art, cover.x, cover.y, 255, 5);
+                    else c.fillRect(cover, kPlaceholder, 5);
+                    fonts_.semibold.draw(c, fonts_.semibold.fit(tile.name, 12, 170), 70, cover.y + 3, 12, kGray);
+                    fonts_.regular.draw(c, fonts_.regular.fit(tile.publisher.empty() ? "Recently played" : tile.publisher, 10, 170),
+                                        70, cover.y + 21, 10, kDim);
+                }
+            } else {
+                fonts_.regular.draw(c, "Your recent games", 22, 880, 13, kDim);
+            }
+        }
+        Rect collapse = homeCollapseRect(sidebarCollapsed_);
+        c.fillRect(collapse, rgba(255, 255, 255, 16), 12);
+        const float cy = collapse.y + collapse.h / 2.0f;
+        const float cx = collapse.x + (sidebarCollapsed_ ? collapse.w / 2.0f : 22.0f);
+        const float dx = sidebarCollapsed_ ? 4.0f : -2.0f;
+        c.line(cx + dx + 3, cy - 7, cx + dx - 4, cy, 2.2f, kGray);
+        c.line(cx + dx - 4, cy, cx + dx + 3, cy + 7, 2.2f, kGray);
+        if (!sidebarCollapsed_) fonts_.regular.draw(c, "Collapse sidebar", collapse.x + 44, collapse.y + 13, 14, kDim);
+        return;
     }
-    shoulder(g_keyboardHints ? "E" : buttonName(g_glyphStyle, PadButton::R1), x - kGap + 40);
+    // A narrow full-height navy rail, as in the reference dashboard.
+    c.gradientV({kHomeSidebarX, 0, kHomeSidebarW, kH}, rgba(20, 56, 87, 246), rgba(5, 20, 39, 250));
+    c.fillRect({kHomeSidebarX + kHomeSidebarW - 1, 0, 1, kH}, rgba(137, 185, 220, 60));
+    drawLogo(c, kHomeSidebarX + kHomeSidebarW / 2.0f, 38.0f, 20.0f);
+    c.fillRect({kHomeSidebarX + 24, 82, kHomeSidebarW - 48, 1}, rgba(255, 255, 255, 42));
+    const int active = accountManagerOpen_ ? 4 : searching_ ? 3 : static_cast<int>(tab_);
+    for (int i = 0; i < kNavCycleCount; ++i) {
+        const NavSlot n{20, 126 + i * 60, kHomeSidebarW - 40, 52};
+        const bool on = i == active;
+        if (on) {
+            c.fillRect({n.x - 12, n.y - 8, n.w + 24, n.h + 16}, rgba(30, 215, 96, 14), 20);
+            c.fillRect({n.x - 7, n.y - 4, n.w + 14, n.h + 8}, rgba(30, 215, 96, 28), 16);
+            c.fillRect({n.x - 4, n.y, n.w + 8, n.h}, rgba(30, 215, 96, 220), 12);
+            c.strokeRect({n.x - 4, n.y, n.w + 8, n.h}, rgba(30, 215, 96, 230), 2, 12);
+            c.fillRect({0, n.y + 12, 4, n.h - 24}, rgba(30, 215, 96), 2);
+        }
+        if (navFocus_ == i) {  // the pad or mouse is on this one
+            c.fillRect({n.x - 4, n.y, n.w + 8, n.h}, rgba(92, 214, 110, 36), 12);
+            c.strokeRect({n.x - 4, n.y, n.w + 8, n.h}, rgba(92, 214, 110), 2, 12);
+        }
+        drawNavIcon(c, i, n.x + n.w / 2.0f, n.y + n.h / 2.0f - (on ? 1.0f : 0.0f), on ? kWhite : rgba(214, 222, 232, 220));
+    }
+}
+
+void AppUi::drawHomeTile(Canvas& c, const GameTile& t, int x, int y, int w, int h, bool focused, bool square,
+                         bool gamePassBadge) {
+    const int radius = square ? 10 : 12;
+    // Some square art carries a promotional strip along its bottom edge ("FREE DLC
+    // AVAILABLE NOW" and the like). Ask for 1/9 more height than is shown and keep the
+    // top part only: the strip is cut off, the rest stays. (Cached per size.)
+    const int askH = square ? h + h / 9 : h;
+    if (auto img = images_.get(t.tileUrl, w, askH)) {
+        if (square) {
+            const std::string key = t.tileUrl + "@" + std::to_string(w) + "x" + std::to_string(h);
+            auto it = tileTrim_.find(key);
+            if (it == tileTrim_.end()) {
+                if (tileTrim_.size() > 48) tileTrim_.clear();
+                Image cut;
+                cut.w = img->w;
+                cut.h = std::min(h, img->h);
+                cut.opaque = img->opaque;
+                cut.px.assign(img->px.begin(), img->px.begin() + static_cast<long>(cut.w) * cut.h);
+                it = tileTrim_.emplace(key, std::move(cut)).first;
+            }
+            c.drawImage(it->second, x, y, 255, radius);
+        } else {
+            c.drawImage(*img, x, y, 255, radius);
+        }
+    } else {
+        c.fillRect({x, y, w, h}, kPlaceholder, radius);
+        if (square) {  // (a wide tile shows its name at the bottom anyway)
+            auto lines = fonts_.semibold.wrap(t.name, 20, w - 24, 3);
+            for (size_t k = 0; k < lines.size(); ++k)
+                fonts_.semibold.draw(c, lines[k], x + 12, y + 12 + static_cast<int>(k) * 28, 20, kGray);
+        }
+    }
+    if (!square) {
+        // Wide tile: the name on a shade at the bottom, the Game Pass mark at the top.
+        c.gradientV({x + 6, y + h - 92, w - 12, 86}, rgba(0, 0, 0, 0), rgba(0, 0, 0, 205));
+        auto name = fonts_.semibold.wrap(t.name, 22, w - 32, 1);
+        if (!name.empty()) fonts_.semibold.draw(c, name[0], x + 16, y + h - 42, 22, kWhite);
+        if (gamePassBadge && t.plan != 0) {
+            const char* label = "GAME PASS";
+            const int tw = fonts_.bold.measure(label, 12);
+            Rect pill{x + 12, y + 12, tw + 34, 26};
+            c.fillRect(pill, rgba(0, 0, 0, 200), 6);
+            c.fillCircle(pill.x + 14.0f, pill.y + pill.h / 2.0f, 6.0f, rgba(92, 214, 110));
+            fonts_.bold.draw(c, label, pill.x + 26, fonts_.bold.centeredY(pill.y, pill.h, 12), 12, kWhite);
+        }
+    }
+    if (focused) {
+        c.strokeRect({x - 6, y - 6, w + 12, h + 12}, rgba(92, 214, 110), 4, radius + 6);
+    }
 }
 
 void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, bool gamePassBadge) {
@@ -512,6 +698,9 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
         auto lines = fonts_.semibold.wrap(t.name, 22, kCard - 32, 3);
         for (size_t k = 0; k < lines.size(); ++k)
             fonts_.semibold.draw(c, lines[k], x + 16, y + 16 + static_cast<int>(k) * 30, 22, kGray);
+    }
+    if (screen_ == Screen::Home && !searching_ && dashboardPage_ >= 0 && dashboardPage_ < 4) {
+        c.gradientV({x + 2, y + kCard - 78, kCard - 4, 76}, rgba(0, 0, 0, 0), rgba(0, 0, 0, 220));
     }
     // Top-left: time played on this title, when recorded.
     uint64_t cardPlayedSec = 0;
@@ -530,6 +719,25 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
         c.fillRect(ptBadge, rgba(0, 0, 0, 215), 4);
         fonts_.bold.draw(c, ptLabel, ptBadge.x + (ptBadge.w - fonts_.bold.measure(ptLabel, 11)) / 2,
                          fonts_.bold.centeredY(ptBadge.y, ptBadge.h, 11), 11, kWhite);
+    }
+    // A row may mix catalog-gallery titles with Game Pass titles. The row flag
+    // only opts in to showing badges; the membership feed decides per card.
+    const bool acquired = isAcquired(t);
+    int topBadgeY = y + (cardPlayedSec > 0 ? 36 : 10);
+    if (screen_ == Screen::Home && dashboardPage_ >= 0 && dashboardPage_ < 4 && acquired) {
+        const char* label = "OWNED";
+        const int badgeW = fonts_.bold.measure(label, 10) + 16;
+        Rect badge{x + 10, topBadgeY, badgeW, 20};
+        c.fillRect(badge, rgba(20, 88, 64, 235), 5);
+        fonts_.bold.draw(c, label, badge.x + 8, fonts_.bold.centeredY(badge.y, badge.h, 10), 10, kWhite);
+        topBadgeY += 24;
+    }
+    if ((gamePassBadge && t.gamePassCatalogMember) || t.gamePassIncluded) {
+        const char* label = "GAME PASS";
+        const int badgeW = fonts_.bold.measure(label, 10) + 16;
+        Rect badge{x + 10, topBadgeY, badgeW, 20};
+        c.fillRect(badge, rgba(16, 92, 34, 235), 5);
+        fonts_.bold.draw(c, label, badge.x + 8, fonts_.bold.centeredY(badge.y, badge.h, 10), 10, kWhite);
     }
     // Top-right: Wishlist blue star when marked (or lock if unplayable and not wishlisted)
     bool isWishlisted = !t.productId.empty() && wishlist_.count(t.productId) > 0;
@@ -675,12 +883,10 @@ void AppUi::drawCard(Canvas& c, const GameTile& t, int x, int y, bool focused, b
         }
     }
     if (focused) {
-        // PS5-style selection: a quiet shadow, blue outer edge, and a crisp
-        // inner edge. It uses primitives only, so moving through a library
-        // does not allocate another image or add a frame of latency.
-        c.fillRect({x - 10, y - 10, kCard + 20, kCard + 20}, rgba(0, 0, 0, 90), 18);
-        c.strokeRect({x - 7, y - 7, kCard + 14, kCard + 14}, ps5::kAccentHi, 5, 16);
-        c.strokeRect({x - 3, y - 3, kCard + 6, kCard + 6}, ps5::kAccent, 2, 12);
+        // Xbox-style green focus treatment: one soft outer ring plus a crisp
+        // inner edge, without a costly animation or extra image pass.
+        c.strokeRect({x - 7, y - 7, kCard + 14, kCard + 14}, rgba(80, 220, 170, 110), 8, 16);
+        c.strokeRect({x - 3, y - 3, kCard + 6, kCard + 6}, rgba(130, 255, 205, 255), 3, 12);
     }
 }
 
@@ -743,7 +949,7 @@ void AppUi::drawLibrary(Canvas& c, uint64_t nowMs) {
         int x = left + L.colOf[i] * kCardPitch;
         const GameTile* t = libraryTile(static_cast<int>(i));
         bool focused = static_cast<int>(i) == gridFocus_;
-        drawCard(c, *t, x, y, focused, false);
+        drawCard(c, *t, x, y, focused, t->gamePassIncluded);
         if (hidden_.count(t->productId)) c.fillRect({x, y, kCard, kCard}, rgba(0, 0, 0, 120), 10);
         auto name = fonts_.semibold.wrap(t->name, 20, kCard, 1);
         if (!name.empty()) fonts_.semibold.draw(c, name[0], x, y + kCard + 12, 20, focused ? kWhite : kGray);
@@ -810,7 +1016,7 @@ void AppUi::drawSearch(Canvas& c, uint64_t nowMs) {
 
     // The query.
     const int kbW = kKeyCols * (kKeyW + kKeyGap) - kKeyGap;
-    Rect box{kMargin, 140, kbW, 76};
+    Rect box{kHomeContentX, 140, kbW, 76};
     c.fillRect(box, kPanel, 14);
     if (searchOnKeys_) c.strokeRect(box, rgba(255, 255, 255, 90), 2, 14);
     int tx = box.x + 24;
@@ -829,7 +1035,7 @@ void AppUi::drawSearch(Canvas& c, uint64_t nowMs) {
         for (int k = 0; k < n; ++k) {
             int col = r == kKeyRows ? kWideCols[k] : k;
             int span = r == kKeyRows ? kWideSpan[k] : 1;
-            Rect key{kMargin + col * (kKeyW + kKeyGap), kKeysY + r * (kKeyH + kKeyGap),
+            Rect key{kHomeContentX + col * (kKeyW + kKeyGap), kKeysY + r * (kKeyH + kKeyGap),
                      span * kKeyW + (span - 1) * kKeyGap, kKeyH};
             bool focused = searchOnKeys_ && keyRow_ == r && keyCol_ == k;
             c.fillRect(key, focused ? kWhite : kPanel, 10);
@@ -857,7 +1063,7 @@ void AppUi::drawSearch(Canvas& c, uint64_t nowMs) {
             Filter f = chips[k];
             bool on = filterOn(f);
             bool focused = searchOnKeys_ && keyRow_ == kKeyRows + 1 + row && keyCol_ == static_cast<int>(k);
-            Rect chip{kMargin + static_cast<int>(k) * (chipW + gap), fy, chipW, fh};
+            Rect chip{kHomeContentX + static_cast<int>(k) * (chipW + gap), fy, chipW, fh};
             if (filterList_ == static_cast<int>(f)) openChip = chip;
             c.fillRect(chip, focused ? kWhite : on ? rgba(16, 124, 16, 255) : kPanel, fh / 2);
             if (on && focused) c.strokeRect({chip.x + 3, chip.y + 3, chip.w - 6, chip.h - 6}, kGreen, 3, fh / 2 - 3);
@@ -950,12 +1156,12 @@ void AppUi::drawConsoles(Canvas& c, uint64_t nowMs) {
             int y = 420;
             const Str steps[] = {Str::ConsoleStep1, Str::ConsoleStep2, Str::ConsoleStep3};
             for (int i = 0; i < 3; ++i) {
-                c.fillCircle(static_cast<float>(kMargin + 22), static_cast<float>(y + 20), 22, kGreen);
+                c.fillCircle(static_cast<float>(kHomeContentX + 22), static_cast<float>(y + 20), 22, kGreen);
                 std::string num = std::to_string(i + 1);
-                fonts_.bold.draw(c, num, kMargin + 22 - fonts_.bold.measure(num, 24) / 2,
+                fonts_.bold.draw(c, num, kHomeContentX + 22 - fonts_.bold.measure(num, 24) / 2,
                                  fonts_.bold.centeredY(y - 2, 44, 24), 24, kWhite);
                 for (const auto& line : fonts_.regular.wrap(tr(steps[i]), 28, 980, 2)) {
-                    fonts_.regular.draw(c, line, kMargin + 70, y + 2, 28, kGray);
+                    fonts_.regular.draw(c, line, kHomeContentX + 70, y + 2, 28, kGray);
                     y += 40;
                 }
                 y += 34;
@@ -977,7 +1183,7 @@ void AppUi::drawConsoles(Canvas& c, uint64_t nowMs) {
     constexpr int kCardW = 480, kCardH = 380, kGap = 40, kTop = 320;
     for (size_t i = 0; i < consoles_.size(); ++i) {
         const ConsoleTile& con = consoles_[i];
-        int x = kMargin + static_cast<int>(i) * (kCardW + kGap);
+        int x = kHomeContentX + static_cast<int>(i) * (kCardW + kGap);
         if (x > kW) break;
         bool focused = static_cast<int>(i) == consoleFocus_;
         Rect card{x, kTop, kCardW, kCardH};
@@ -1015,10 +1221,111 @@ void AppUi::drawConsoles(Canvas& c, uint64_t nowMs) {
     drawToast(c, nowMs);
 }
 
+void AppUi::drawDashboardHome(Canvas& c, uint64_t nowMs) {
+    c.clear(kBg);
+    const GameTile* focus = focusedTile();
+    std::string hero = focus ? focus->heroUrl : std::string();
+    if (hero.empty() && focus && !focus->productId.empty()) {
+        auto info = detailInfo_.find(focus->productId);
+        if (info != detailInfo_.end()) hero = info->second.heroUrl;
+    }
+    drawHero(c, nowMs, hero, false);
+
+    // Page tabs, the active filter and the count occupy a dedicated toolbar;
+    // their hit regions are shared with input handling in app_ui_internal.h.
+    if (dashboardPage_ <= 1) {
+        const char* tabs[2] = {"My games", "Full library"};
+        for (int i = 0; i < 2; ++i) {
+            const Rect r = dashboardTabRect(i);
+            const bool active = dashboardPage_ == i;
+            const bool focused = dashboardToolbarFocus_ == i;
+            if (focused) c.fillRect({r.x, r.y, r.w, r.h}, rgba(255, 255, 255, 26), 12);
+            fonts_.semibold.draw(c, tabs[i], r.x + 8, r.y + 12, 24, active ? kWhite : kDim);
+            if (active) c.fillRect({r.x + 8, r.y + r.h - 4, r.w - 16, 4}, kGreen, 2);
+            if (focused) c.strokeRect(r, rgba(130, 255, 205, 210), 2, 12);
+        }
+        const char* filters[3] = {"Owned", "Game Pass", "EA Play"};
+        for (int i = 0; i < 3; ++i) {
+            const Rect r = dashboardFilterRect(i);
+            const bool active = dashboardFilter_ == i + 1;
+            const bool focused = dashboardToolbarFocus_ == i + 2;
+            c.fillRect(r, active ? rgba(28, 173, 126, 230) : rgba(255, 255, 255, 20), r.h / 2);
+            if (focused) c.strokeRect(r, rgba(151, 255, 218, 220), 2, r.h / 2);
+            int px = i == 1 ? 16 : 17;
+            const int tw = fonts_.semibold.measure(filters[i], px);
+            fonts_.semibold.draw(c, filters[i], r.x + (r.w - tw) / 2,
+                                 fonts_.semibold.centeredY(r.y, r.h, px), px, kWhite);
+        }
+        fonts_.semibold.draw(c, "Showing " + std::to_string(dashboardTiles_.size()) + " games",
+                             kHomeContentX + 22, 256, 18, kGray);
+        Str sortName = librarySort_ == LibrarySort::AZ ? Str::SortAZ
+                       : librarySort_ == LibrarySort::Console ? Str::SortConsole : Str::SortRecent;
+        std::string sortLabel = "Sort: " + std::string(tr(sortName));
+        const int sortW = fonts_.semibold.measure(sortLabel, 16);
+        const int sortX = kW - 310;
+        fonts_.semibold.draw(c, sortLabel, sortX, 256, 16, kGray);
+        // Compact sort/grid glyphs on the right edge, drawn from primitives.
+        const float sx = static_cast<float>(kW - 70), sy = 266.0f;
+        for (int i = 0; i < 3; ++i) c.fillRect({static_cast<int>(sx) - 12, static_cast<int>(sy) - 9 + i * 8, 5, 5}, kGray, 1);
+        c.line(sx - 3, sy - 6, sx + 10, sy - 6, 1.8f, kGray);
+        c.line(sx - 3, sy + 2, sx + 10, sy + 2, 1.8f, kGray);
+        c.line(sx - 3, sy + 10, sx + 10, sy + 10, 1.8f, kGray);
+        (void)sortW;
+    } else {
+        const char* heading = dashboardPage_ == 2 ? "Friends playing now" : "Recently played";
+        fonts_.bold.draw(c, heading, kHomeContentX + 22, 138, 30, kWhite);
+        fonts_.semibold.draw(c, "Showing " + std::to_string(dashboardTiles_.size()) + " games",
+                             kHomeContentX + 22, 190, 18, kGray);
+    }
+
+    const int scroll = static_cast<int>(std::lround(dashboardScroll_.value));
+    const int visibleFirstRow = std::max(0, (scroll - 304) / 304);
+    const size_t first = static_cast<size_t>(visibleFirstRow) * kLibraryCols;
+    c.setClip({kHomeContentX, kDashboardRowsVisibleTop, kW - kHomeContentX, kDashboardBottom - kDashboardRowsVisibleTop});
+    for (size_t i = first; i < dashboardTiles_.size(); ++i) {
+        const Rect tile = dashboardTileRect(static_cast<int>(i), scroll);
+        if (tile.y > kDashboardBottom) break;
+        if (tile.y + tile.h < kDashboardRowsVisibleTop) continue;
+        const bool selected = static_cast<int>(i) == dashboardFocus_;
+        const GameTile& game = dashboardTiles_[i];
+        drawCard(c, game, tile.x, tile.y, selected, game.gamePassIncluded || game.gamePassCatalogMember);
+        // Bottom shade and title are painted before the status/control badges in
+        // drawCard on purpose: badges remain legible and retain their semantics.
+        // The cover title itself is also printed immediately beneath the tile.
+        auto name = fonts_.semibold.wrap(game.name, 19, tile.w, 1);
+        if (!name.empty()) fonts_.semibold.draw(c, name[0], tile.x, tile.y + tile.h + 10, 19, selected ? kWhite : kGray);
+    }
+    c.clearClip();
+    c.gradientV({0, 0, kW, kDashboardRowsVisibleTop}, rgba(7, 10, 16, 155), withAlpha(kBg, 22));
+    c.gradientV({0, kDashboardRowsVisibleTop, kW, 14}, kBg, withAlpha(kBg, 0));
+
+    if (dashboardTiles_.empty()) {
+        if (dashboardPage_ <= 1 && !ownedKnown_) {
+            drawSpinner(c, kW / 2.0f, 500.0f, 24.0f, nowMs);
+            fonts_.semibold.draw(c, tr(Str::LoadingGames), kHomeContentX + 24, 548, 22, kGray);
+            animating_ = true;
+        } else {
+            const char* empty = dashboardPage_ == 2 ? "No friends are playing right now"
+                               : dashboardPage_ == 3 ? "No recently played games yet" : tr(Str::NoGames);
+            fonts_.semibold.draw(c, empty, kHomeContentX + 24, 420, 25, kGray);
+        }
+    }
+    drawTopBar(c);
+    drawTabs(c);
+    drawLoadingBar(c, kHomeContentX + 22, 92, 330, nowMs);
+    c.gradientV({0, kH - 114, kW, 34}, withAlpha(kBg, 0), withAlpha(kBg, 245));
+    c.fillRect({0, kH - 80, kW, 80}, withAlpha(kBg, 245));
+    drawHints(c, {{kIconCross, tr(Str::Select)}, {kIconCircle, tr(Str::Back)},
+                  {kIconTriangle, tr(Str::TabSearch)}, {kIconOptions, tr(Str::Settings)}});
+    drawPads(c);
+    drawToast(c, nowMs);
+}
+
 void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
     if (searching_) return drawSearch(c, nowMs);
-    if (tab_ == Tab::Library) return drawLibrary(c, nowMs);
     if (tab_ == Tab::Consoles) return drawConsoles(c, nowMs);
+    if (dashboardPage_ >= 0 && dashboardPage_ < 4) return drawDashboardHome(c, nowMs);
+    if (tab_ == Tab::Library) return drawLibrary(c, nowMs);
     const GameTile* focus = focusedTile();
     c.clear(kBg);
     std::string hero;
@@ -1076,16 +1383,8 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
             syncHeroToRowsLocked(focus->productId, focus->titleId, hero);
         }
     }
-    // Keep the featured artwork visible even when the catalog has no Hero URL
-    // or its wide image is still downloading. The tile is already requested
-    // for the featured card, so it is a safe, lightweight fallback instead of
-    // leaving a plain background behind the selected game.
-    std::string backgroundUrl = hero;
-    if (focus && !focus->tileUrl.empty()) {
-        auto heroImage = hero.empty() ? nullptr : images_.get(hero, kW, kH);
-        if (!heroImage) backgroundUrl = focus->tileUrl;
-    }
-    drawHero(c, nowMs, backgroundUrl, false);
+    // The focused game's artwork fills the background; it follows the focus.
+    drawHero(c, nowMs, hero, false);
 
     if (rows_.empty()) {
         drawCentered(c, fonts_.semibold, tr(Str::NoGames), 500, 32, kGray);
@@ -1095,80 +1394,16 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
         drawTopBar(c);
         drawTabs(c);
         {
-            constexpr int kGridW = kLibraryCols * kCardPitch - kCardGap;
-            const int left = (kW - kGridW) / 2;
-            drawLoadingBar(c, left, 112, 420, nowMs);
+            drawLoadingBar(c, kHomeContentX, 100, 420, nowMs);
         }
         return;
-    }
-
-    if (focus) {
-        float heroAlpha = 1.0f;
-        for (size_t r = 0; r < rows_.size(); ++r) {
-            if (rows_[r].isGrid) {
-                float dist = static_cast<float>(r) - rowY_.value;
-                if (dist < 1.0f) heroAlpha = std::clamp(dist, 0.0f, 1.0f);
-                break;
-            }
-        }
-        if (heroAlpha > 0.05f) {
-            Color titleColor = withAlpha(kWhite, static_cast<int>(255 * heroAlpha));
-            Color grayColor = withAlpha(kGray, static_cast<int>(255 * heroAlpha));
-            auto title = fonts_.bold.wrap(focus->name, 60, 1100, 1);
-            if (!title.empty()) fonts_.bold.draw(c, title[0], kMargin, 190, 60, titleColor);
-            std::string meta = focus->publisher;
-            for (size_t i = 0; i < focus->categories.size() && i < 2; ++i)
-                meta += (meta.empty() ? "" : "  \xE2\x80\xA2  ") + focus->categories[i];
-            fonts_.regular.draw(c, meta, kMargin, 272, 24, grayColor);
-            auto desc = fonts_.regular.wrap(focus->description, 22, 860, 2);
-            for (size_t i = 0; i < desc.size(); ++i)
-                fonts_.regular.draw(c, desc[i], kMargin, 318 + static_cast<int>(i) * 32, 22, grayColor);
-
-            // The reference dashboard puts the primary action in the hero,
-            // not only in the bottom button hints. Keep it a visual affordance
-            // for the same Cross/select action already handled by the input UI.
-            const Rect play{kMargin, 410, 250, 62};
-            c.fillRect(play, ps5::kAccent, 18);
-            fonts_.bold.draw(c, tr(Str::Play), play.x + 62,
-                             fonts_.bold.centeredY(play.y, play.h, 26), 26, kWhite);
-            c.fillCircle(play.x + 32, play.y + play.h / 2.0f, 11.0f, kWhite);
-            c.line(play.x + 29, play.y + play.h / 2.0f - 6,
-                   play.x + 29, play.y + play.h / 2.0f + 6, 2.0f, ps5::kAccent);
-            c.line(play.x + 29, play.y + play.h / 2.0f - 6,
-                   play.x + 37, play.y + play.h / 2.0f, 2.0f, ps5::kAccent);
-            c.line(play.x + 37, play.y + play.h / 2.0f,
-                   play.x + 29, play.y + play.h / 2.0f + 6, 2.0f, ps5::kAccent);
-            c.fillCircle(play.x + play.w + 42, play.y + play.h / 2.0f, 31.0f, rgba(255, 255, 255, 30));
-            fonts_.bold.draw(c, "...", play.x + play.w + 24, play.y + 13, 25, kWhite);
-
-            // A larger featured tile gives the home screen the same visual
-            // hierarchy as the supplied dashboard reference. It is only a
-            // second view of the already cached cover, not a new download.
-            constexpr int kFeatureW = 360, kFeatureH = 430;
-            const Rect feature{kW - kMargin - kFeatureW, 168, kFeatureW, kFeatureH};
-            c.fillRect({feature.x + 8, feature.y + 10, feature.w, feature.h}, rgba(0, 0, 0, 110), 18);
-            c.fillRect(feature, rgba(10, 16, 28, 218), 18);
-            if (auto cover = images_.get(focus->tileUrl, feature.w - 24, 250)) {
-                c.drawImage(*cover, feature.x + 12, feature.y + 12, 255, 14);
-            } else {
-                c.fillRect({feature.x + 12, feature.y + 12, feature.w - 24, 250}, kPlaceholder, 14);
-            }
-            c.fillRect({feature.x + 12, feature.y + 218, feature.w - 24, 44}, rgba(0, 0, 0, 105), 0);
-            auto featureName = fonts_.semibold.fit(focus->name, 24, feature.w - 48);
-            fonts_.semibold.draw(c, featureName, feature.x + 24, feature.y + 286, 24, kWhite);
-            const char* featureTag = focus->playable ? "Full Game" : "Preview";
-            const int tagW = fonts_.regular.measure(featureTag, 16) + 24;
-            c.strokeRect({feature.x + 24, feature.y + 326, tagW, 30}, ps5::kAccentHi, 2, 6);
-            fonts_.regular.draw(c, featureTag, feature.x + 36,
-                                fonts_.regular.centeredY(feature.y + 326, 30, 16), 16, kWhite);
-        }
     }
 
     constexpr int kGridW = kLibraryCols * kCardPitch - kCardGap;
     const int gridLeft = (kW - kGridW) / 2;
     int afterGridOffset = 0;
-    constexpr int clipTop = 140;
-    c.setClip({0, clipTop, kW, kH - 220});
+    constexpr int clipTop = 120;
+    c.setClip({0, clipTop, kW, kH - clipTop - 70});
 
     for (size_t r = 0; r < rows_.size(); ++r) {
         float rel = static_cast<float>(r) - rowY_.value;
@@ -1207,35 +1442,41 @@ void AppUi::drawHome(Canvas& c, uint64_t nowMs) {
         } else {
             if (rel < -0.7f && afterGridOffset == 0) continue;
             if (y > kH && afterGridOffset == 0) break;
-            fonts_.semibold.draw(c, row.title, kMargin, y, 30, kWhite);
-            int cardY = y + 48;
+            const int cardY = y + 48;
+            const int ri = static_cast<int>(r);
+            const bool rowFoc = ri == focusRow_;
+            // Row zero names the focused cover below its artwork; row one has
+            // no separate heading while it sits directly under that label.
+            if (ri >= 2 || (ri == 1 && rowFoc))
+                fonts_.semibold.draw(c, row.title, kHomeContentX, y + 8, 22, rgba(255, 255, 255, 215));
             int scroll = static_cast<int>(std::lround(rowScroll_[r].value));
-            int firstCol = std::max(0, scroll / kCardPitch - 1);
+            int firstCol = std::max(0, scroll / homePitch(ri) - 1);
             for (size_t col = static_cast<size_t>(firstCol); col < row.tiles.size(); ++col) {
-                int x = kMargin + static_cast<int>(col) * kCardPitch - scroll;
+                const bool focused = rowFoc && static_cast<int>(col) == focusCol_[r];
+                const int x = homeTileX(ri, static_cast<int>(col), focusCol_[r], rowFoc, scroll);
                 if (x > kW) break;
-                if (x + kCard < 0) continue;
-                bool focused = static_cast<int>(r) == focusRow_ && static_cast<int>(col) == focusCol_[r];
-                drawCard(c, row.tiles[col], x, cardY, focused, row.gamePassBadges);
-                if (hidden_.count(row.tiles[col].productId)) c.fillRect({x, cardY, kCard, kCard}, rgba(0, 0, 0, 120), 10);
+                const int tw = homeTileW(ri, focused), th = homeTileH(ri, focused);
+                if (x + tw < 0) continue;
+                drawHomeTile(c, row.tiles[col], x, cardY, tw, th, focused, ri == 0, row.gamePassBadges);
+                if (hidden_.count(row.tiles[col].productId)) c.fillRect({x, cardY, tw, th}, rgba(0, 0, 0, 120), 10);
+                if (focused && ri == 0) {
+                    // The selected title and its shelf label sit under the large tile.
+                    auto name = fonts_.semibold.wrap(row.tiles[col].name, 26, kHomeFocus + 160, 1);
+                    if (!name.empty()) fonts_.semibold.draw(c, name[0], x, cardY + th + 20, 26, kWhite);
+                    fonts_.regular.draw(c, row.title, x, cardY + th + 48, 18, kGray);
+                }
             }
         }
     }
 
     c.clearClip();
-    c.fillRect({0, 0, kW, clipTop}, kBg);
-    c.gradientV({0, clipTop, kW, 16}, kBg, withAlpha(kBg, 0));
 
     drawTopBar(c);
     drawTabs(c);
-    {
-        constexpr int kGridW = kLibraryCols * kCardPitch - kCardGap;
-        const int left = (kW - kGridW) / 2;
-        drawLoadingBar(c, left, 112, 420, nowMs);
-    }
+    drawLoadingBar(c, kHomeContentX, 100, 420, nowMs);
 
     // Fade the rows out under the button hints.
-    c.gradientV({0, kH - 190, kW, 110}, withAlpha(kBg, 0), withAlpha(kBg, 245));
+    c.gradientV({0, kH - 150, kW, 70}, withAlpha(kBg, 0), withAlpha(kBg, 245));
     c.fillRect({0, kH - 80, kW, 80}, withAlpha(kBg, 245));
     drawHints(c, {{kIconCross, tr(Str::Select)},
                   {kIconSquare, tr(focus && hidden_.count(focus->productId) ? Str::Unhide : Str::Hide)},
@@ -1254,284 +1495,260 @@ void AppUi::drawDetails(Canvas& c, uint64_t nowMs) {
     claimRect_ = {};
     c.clear(kBg);
     if (g->productId.empty() && g->titleId.empty()) return;
-    // Without its hero art (games to buy, search results, or not downloaded
-    // yet): the cover on the right, never another game's backdrop.
-    constexpr int kCover = 420;
-    const Rect cover{kW - kMargin - kCover, 170, kCover, kCover};
-    if (!drawHero(c, nowMs, g->heroUrl, true)) {
-        // No hero art (yet): the cover, until the art arrives and fades in.
-        drawBackground(c);
-        if (g->playable || !g->purchasable || isFreeGame(*g)) {  // paid games show their QR code there instead
-            if (auto img = images_.get(g->tileUrl, kCover, kCover)) c.drawImage(*img, cover.x, cover.y, 255, 16);
-            else c.fillRect(cover, kPlaceholder, 16);
+
+    // A game-specific backdrop and restrained dark veil keep the cover and
+    // text legible, while echoing the Xbox detail-page composition.
+    if (!drawHero(c, nowMs, g->heroUrl, true)) drawBackground(c);
+    c.gradientV({0, 0, kW, kH}, rgba(0, 0, 0, 110), rgba(0, 0, 0, 205));
+    drawTopBar(c);
+
+    const bool isF2P = isFreeGame(*g);
+    const bool effectivePlayable = isEffectivePlayableLocked(*g);
+    const bool hasAchievements = effectivePlayable && !g->xboxTitleId.empty();
+    const bool playFocused = detailButtonFocus_ == 0;
+    const bool achFocused = detailButtonFocus_ == 1 && hasAchievements;
+    const char* planName = planDisplayName(g->plan);
+    const bool includedWithAccountPlan = g->plan > 0 &&
+        xcloud::planIncludes(xcloud::planTier(subscription_), g->plan, g->freeInStore);
+
+    // Title block: one strong title line, followed by store metadata and a
+    // short description, similar to the reference screen.
+    const int titleY = 150;
+    const int titleSize = 58;
+    auto titleLines = fonts_.bold.wrap(g->name, titleSize, 1450, 1);
+    if (!titleLines.empty()) fonts_.bold.draw(c, titleLines.front(), kMargin, titleY, titleSize, kWhite);
+    int metaY = 220;
+    std::string publisher;
+    if (!g->publisher.empty()) publisher = trf(Str::PublisherBy, g->publisher);
+    if (planName && g->playable) {
+        if (!publisher.empty()) publisher += "   â¢   ";
+        publisher += trf(Str::IncludedWithPlan, planName);
+    }
+    if (!publisher.empty()) {
+        fonts_.semibold.draw(c, publisher, kMargin, metaY, 25, rgba(226, 230, 236));
+        metaY += 38;
+    }
+    if (!g->description.empty()) {
+        int lines = 0;
+        for (const auto& line : fonts_.regular.wrap(g->description, 23, 1580, 2)) {
+            fonts_.regular.draw(c, line, kMargin, metaY, 23, rgba(218, 222, 230));
+            metaY += 32;
+            if (++lines == 2) break;
         }
     }
-    drawTopBar(c);
-    int y = 260;
-    for (const auto& line : fonts_.bold.wrap(g->name, 68, 960, 2)) {
-        fonts_.bold.draw(c, line, kMargin, y, 68, kWhite);
-        y += 82;
-    }
-    y += 6;
-    const char* planName = planDisplayName(g->plan);
-    std::string byLine;
-    if (!g->publisher.empty()) byLine = trf(Str::PublisherBy, g->publisher);
-    if (planName && g->playable)
-        byLine += (byLine.empty() ? "" : "  \xE2\x80\xA2  ") + trf(Str::IncludedWithPlan, planName);
-    if (!byLine.empty()) {
-        fonts_.semibold.draw(c, byLine, kMargin, y, 26, kGray);
-        y += 40;
-    }
 
-    // Age rating & content descriptors (ClassInd, ESRB, PEGI)
+    // Age rating badge and descriptors (only when supplied by Xbox metadata).
     if (!g->ratingAge.empty()) {
         Color badgeBg = rgba(100, 100, 100);
         Color badgeFg = kWhite;
-        if (g->ratingAge == "Livre" || g->ratingAge == "E" || g->ratingAge == "3+" || g->ratingAge == "0") {
-            badgeBg = rgba(0, 160, 60);
-        } else if (g->ratingAge == "10+" || g->ratingAge == "E10+" || g->ratingAge == "7+") {
-            badgeBg = rgba(0, 120, 220);
-        } else if (g->ratingAge == "12+") {
-            badgeBg = rgba(230, 180, 0);
-            badgeFg = rgba(20, 20, 20);
-        } else if (g->ratingAge == "14+" || g->ratingAge == "T") {
-            badgeBg = rgba(235, 100, 0);
-        } else if (g->ratingAge == "16+" || g->ratingAge == "M") {
-            badgeBg = rgba(210, 30, 30);
-        } else if (g->ratingAge == "18+" || g->ratingAge == "AO") {
-            badgeBg = rgba(30, 30, 30);
-        }
-
-        int textW = fonts_.bold.measure(g->ratingAge, 20);
-        int badgeW = std::max(38, textW + 16);
-        int badgeH = 28;
-        Rect badge{kMargin, y + 2, badgeW, badgeH};
-        c.fillRect(badge, badgeBg, 6);
-        if (badgeBg == rgba(30, 30, 30)) {
-            c.strokeRect(badge, rgba(255, 255, 255, 160), 1, 6);
-        }
-        fonts_.bold.draw(c, g->ratingAge, badge.x + (badge.w - textW) / 2, fonts_.bold.centeredY(badge.y, badge.h, 20), 20, badgeFg);
-
-        std::string descLine;
-        if (!g->ratingSystem.empty()) descLine = g->ratingSystem;
-        for (const auto& d : g->ratingDescriptors) {
-            std::string next = (descLine.empty() ? "" : "  \xE2\x80\xA2  ") + d;
-            if (fonts_.semibold.measure(descLine + next, 22) > 750) {
-                descLine += " ...";
-                break;
-            }
-            descLine += next;
-        }
-        if (!descLine.empty()) {
-            fonts_.semibold.draw(c, descLine, badge.x + badge.w + 14, fonts_.semibold.centeredY(badge.y, badge.h, 22), 22, kDim);
-        }
-        y += 38;
-    }
-    std::string cats;
-    if (const char* p = platformLabel(g->platform)) cats = p;
-    for (const auto& cat : g->categories) cats += (cats.empty() ? "" : "  \xE2\x80\xA2  ") + cat;
-    if (g->mouseKeyboard) cats += std::string(cats.empty() ? "" : "  \xE2\x80\xA2  ") + tr(Str::MouseKeyboardSupport);
-    if (!cats.empty()) {
-        fonts_.regular.draw(c, cats, kMargin, y, 24, kDim);
-        y += 44;
-    }
-    y += 10;
-    bool isFreePlayer = isFreeAccountLocked();
-    bool isF2P = isFreeGame(*g);
-    bool effectivePlayable = isEffectivePlayableLocked(*g);
-    // Shorter for a free or purchasable game, whose page also has the hint and Play/price below.
-    int descLines = !effectivePlayable && !g->playable && (isF2P || g->purchasable) ? 4 : 6;
-    for (const auto& line : fonts_.regular.wrap(g->description, 24, 880, descLines)) {
-        fonts_.regular.draw(c, line, kMargin, y, 24, kGray);
-        y += 34;
-    }
-    if (!effectivePlayable && !g->playable && (isF2P || g->purchasable)) {
-        // Free to play: "Get Free" button to claim license directly; Paid: price & store QR.
-        int ty = y + 30;
-        auto price = prices_.find(g->productId);
-        bool free = isFreeGame(*g);
-        if (free) {
-            // Free to play: "Get Free" button to claim license directly.
-            fonts_.bold.draw(c, tr(Str::Free), kMargin, ty, 52, kWhite);
-            ty += 84;
-            fonts_.semibold.draw(c, tr(Str::FreeToPlay), kMargin, ty, 28, kWhite);
-            ty += 48;
-            for (const auto& line : fonts_.regular.wrap(tr(Str::FreeAcquireHint), 24, 820, 3)) {
-                fonts_.regular.draw(c, line, kMargin, ty, 24, kGray);
-                ty += 34;
-            }
-            const char* label = tr(Str::ClaimFree);
-            int tw = fonts_.semibold.measure(label, 30);
-            int btnW = std::max(320, tw + 64);
-            Rect claimBtn{kMargin, ty + 30, btnW, 76};
-            claimRect_ = claimBtn;
-            if (detailButtonFocus_ == 0) {
-                c.strokeRect({claimBtn.x - 7, claimBtn.y - 7, claimBtn.w + 14, claimBtn.h + 14}, kWhite, 4, 45);
-            }
-            c.fillRect(claimBtn, kGreen, 38);
-            fonts_.semibold.draw(c, label, claimBtn.x + (claimBtn.w - tw) / 2, claimBtn.y + 22, 30, kWhite);
-        } else if (price != prices_.end()) {
-            // The price, and the regular one crossed out while on sale.
-            int px = kMargin;
-            fonts_.bold.draw(c, price->second.now, px, ty, 52, kWhite);
-            px += fonts_.bold.measure(price->second.now, 52) + 24;
-            if (!price->second.was.empty()) {
-                int w = fonts_.semibold.measure(price->second.was, 30);
-                fonts_.semibold.draw(c, price->second.was, px, ty + 14, 30, kDim);
-                c.line(static_cast<float>(px), static_cast<float>(ty + 32), static_cast<float>(px + w),
-                       static_cast<float>(ty + 32), 2, kDim);
-            }
-            ty += 84;
-        }
-        if (!free) {
-            drawBag(c, kMargin + 12, ty + 16, kGreen);
-            fonts_.semibold.draw(c, tr(Str::BuyToPlay), kMargin + 36, ty, 28, kWhite);
-            ty += 48;
-            for (const auto& line : fonts_.regular.wrap(tr(Str::BuyHint), 24, 820, 3)) {
-                fonts_.regular.draw(c, line, kMargin, ty, 24, kGray);
-                ty += 34;
-            }
-            Rect box = drawQr(c, "https://www.xbox.com/games/store/p/" + g->productId, kW - kMargin, 190, 440);
-            if (box.w > 0) {
-                const char* scan = tr(Str::ScanToBuy);
-                int w = fonts_.semibold.measure(scan, 26);
-                fonts_.semibold.draw(c, scan, box.x + (box.w - w) / 2, box.y + box.h + 22, 26, kWhite);
-            }
-        }
-        std::vector<Hint> hints;
-        if (free) hints.push_back({kIconCross, tr(Str::ClaimFree)});
-        hints.push_back({kIconOptions, tr(Str::GameSettings)});
-        hints.push_back({kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)});
-        hints.push_back({kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)});
-        if (!isAcquired(*g)) hints.push_back({kIconR3, tr(wishlist_.count(g->productId) ? Str::RemoveWishlist : Str::AddWishlist)});
-        if (!g->xboxTitleId.empty()) hints.push_back({kIconL3, tr(Str::Achievements)});
-        hints.push_back({kIconCircle, tr(Str::Back)});
-        drawHints(c, hints);
-        drawToast(c, nowMs);
-        return;
-    }
-    if (!effectivePlayable) {
-        // Bought separately or outside the subscription: no Play button.
-        std::string msg = (isFreePlayer && !isF2P) ? tr(Str::GamePassRequired) : (planName ? trf(Str::IncludedWithPlan, planName) : std::string(tr(Str::NotPlayable)));
-        int w = std::max(560, fonts_.semibold.measure(msg, 28) + 124);
-        Rect note{kMargin, std::max(y + 48, 620), w, 76};
-        c.fillRect(note, rgba(255, 255, 255, 40), 38);
-        drawLock(c, note.x + 52, note.y + note.h / 2);
-        fonts_.semibold.draw(c, msg, note.x + 90, note.y + 22, 28, kGray);
-
-        int nextBadgeX = note.x + note.w + 24;
-        uint64_t playedSeconds = 0;
-        if (!g->productId.empty()) {
-            auto it = settings_.titlePlaytime.find(g->productId);
-            if (it != settings_.titlePlaytime.end()) playedSeconds = it->second;
-        }
-        if (!playedSeconds && !g->titleId.empty()) {
-            auto it = settings_.titlePlaytime.find(g->titleId);
-            if (it != settings_.titlePlaytime.end()) playedSeconds = it->second;
-        }
-        if (playedSeconds > 0) {
-            std::string playedText = trf(Str::PlaytimePlayed, formatPlaytime(playedSeconds));
-            int pw = fonts_.semibold.measure(playedText, 24);
-            Rect pill{nextBadgeX, note.y + 14, pw + 44, 48};
-            c.fillRect(pill, rgba(0, 0, 0, 150), 24);
-            fonts_.semibold.draw(c, playedText, pill.x + 22, pill.y + 12, 24, kWhite);
-        }
-
-        std::vector<Hint> hints = {
-            {kIconOptions, tr(Str::GameSettings)},
-            {kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)},
-            {kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)}
-        };
-        if (!isAcquired(*g)) hints.push_back({kIconR3, tr(wishlist_.count(g->productId) ? Str::RemoveWishlist : Str::AddWishlist)});
-        if (!g->xboxTitleId.empty()) hints.push_back({kIconL3, tr(Str::Achievements)});
-        hints.push_back({kIconCircle, tr(Str::Back)});
-        drawHints(c, hints);
-        drawToast(c, nowMs);
-        return;
-    }
-    bool hasAchievements = !g->xboxTitleId.empty();
-    bool playFocused = (detailButtonFocus_ == 0);
-    bool achFocused = (detailButtonFocus_ == 1 && hasAchievements);
-
-    // Play button
-    Rect play{kMargin, std::max(y + 48, 620), 300, 76};
-    playRect_ = play;
-    if (playFocused) {
-        c.strokeRect({play.x - 7, play.y - 7, play.w + 14, play.h + 14}, kWhite, 4, 45);
-        c.fillRect(play, kGreen, 38);
-    } else {
-        c.fillRect(play, rgba(16, 124, 65, 140), 38);
-    }
-    float tx = play.x + 70, ty = play.y + play.h / 2.0f;
-    c.line(tx - 8, ty - 13, tx - 8, ty + 13, 4, kWhite);
-    c.line(tx - 8, ty - 13, tx + 13, ty, 4, kWhite);
-    c.line(tx - 8, ty + 13, tx + 13, ty, 4, kWhite);
-    fonts_.semibold.draw(c, tr(Str::Play), play.x + 108, play.y + 20, 32, kWhite);
-
-    int nextBadgeX = play.x + play.w + 24;
-
-    // Achievements button beside Play
-    if (hasAchievements) {
-        std::string achText = tr(Str::Achievements);
-        auto it = achievements_.find(g->xboxTitleId);
-        if (it != achievements_.end() && it->second.totalCount > 0) {
-            const auto& ach = it->second;
-            achText = std::to_string(ach.unlockedCount) + "/" + std::to_string(ach.totalCount) +
-                      " (" + std::to_string(ach.unlockedGamerscore) + "/" + std::to_string(ach.totalGamerscore) + " G)";
-        }
-        int textW = fonts_.semibold.measure(achText, 26);
-        int achW = std::max(240, textW + 80);
-        Rect achBtn{nextBadgeX, play.y, achW, 76};
-        achRect_ = achBtn;
-        if (achFocused) {
-            c.strokeRect({achBtn.x - 7, achBtn.y - 7, achBtn.w + 14, achBtn.h + 14}, kWhite, 4, 45);
-            c.fillRect(achBtn, kGreen, 38);
-        } else {
-            c.fillRect(achBtn, rgba(255, 255, 255, 30), 38);
-        }
-        drawGamerscoreBadge(c, static_cast<float>(achBtn.x + 36), static_cast<float>(achBtn.y + 38), 13.0f);
-        fonts_.semibold.draw(c, achText, achBtn.x + 60, achBtn.y + 22, 26, kWhite);
-        nextBadgeX += achBtn.w + 24;
+        if (g->ratingAge == "Livre" || g->ratingAge == "E" || g->ratingAge == "3+" || g->ratingAge == "0") badgeBg = rgba(0, 145, 70);
+        else if (g->ratingAge == "10+" || g->ratingAge == "E10+" || g->ratingAge == "7+") badgeBg = rgba(0, 105, 200);
+        else if (g->ratingAge == "12+") { badgeBg = rgba(220, 170, 0); badgeFg = rgba(20, 20, 20); }
+        else if (g->ratingAge == "14+" || g->ratingAge == "T") badgeBg = rgba(215, 90, 0);
+        else if (g->ratingAge == "16+" || g->ratingAge == "M") badgeBg = rgba(195, 25, 30);
+        else if (g->ratingAge == "18+" || g->ratingAge == "AO") badgeBg = rgba(28, 28, 28);
+        int tw = fonts_.bold.measure(g->ratingAge, 19);
+        Rect badge{kW - kMargin - std::max(48, tw + 22), 160, std::max(48, tw + 22), 34};
+        c.fillRect(badge, badgeBg, 7);
+        fonts_.bold.draw(c, g->ratingAge, badge.x + (badge.w - tw) / 2,
+                         fonts_.bold.centeredY(badge.y, badge.h, 19), 19, badgeFg);
+        if (!g->ratingSystem.empty())
+            fonts_.semibold.draw(c, g->ratingSystem, badge.x - 210, badge.y + 6, 20, rgba(225, 228, 234));
     }
 
-    // The service's estimate of the wait to start it, beside Play.
-    if (queueTitle_ == g->titleId && queueSeconds_ >= 0) {
-        std::string wait = queueSeconds_ < 60 ? trf(Str::QueueSeconds, std::to_string(queueSeconds_))
-                                              : trf(Str::QueueMinutes, std::to_string((queueSeconds_ + 59) / 60));
-        int w = fonts_.regular.measure(wait, 26);
-        Rect pill{nextBadgeX, play.y + 14, w + 44, 48};
-        c.fillRect(pill, rgba(0, 0, 0, 150), 24);  // readable over any hero art
-        fonts_.regular.draw(c, wait, pill.x + 22, pill.y + 10, 26, kWhite);
-        nextBadgeX += pill.w + 16;
+    // Xbox-style detail layout: cover, friends, player statistics and a
+    // capture panel. The preview is labelled as official artwork; PBOX cannot
+    // retrieve Xbox-console capture files for a cloud-streamed title.
+    const Rect cover{kMargin, 344, 340, 430};
+    const Rect friends{kMargin + 364, 344, 420, 430};
+    const Rect stats{kMargin + 808, 344, 420, 430};
+    const Rect captures{kMargin + 1252, 344, kW - kMargin - (kMargin + 1252), 430};
+    const Color glass = rgba(8, 12, 20, 196);
+    c.fillRect({cover.x - 8, cover.y - 8, cover.w + 16, cover.h + 16}, rgba(255, 255, 255, 44), 20);
+    if (auto img = images_.get(g->tileUrl, cover.w, cover.h)) c.drawImage(*img, cover.x, cover.y, 255, 12);
+    else {
+        c.fillRect(cover, rgba(27, 34, 45), 12);
+        for (const auto& line : fonts_.semibold.wrap(g->name, 27, cover.w - 40, 4))
+            fonts_.semibold.draw(c, line, cover.x + 20, cover.y + 30, 27, kWhite);
     }
-    uint64_t playedSeconds = 0;
-    if (!g->productId.empty()) {
-        auto it = settings_.titlePlaytime.find(g->productId);
-        if (it != settings_.titlePlaytime.end()) playedSeconds = it->second;
-    }
-    if (!playedSeconds && !g->titleId.empty()) {
-        auto it = settings_.titlePlaytime.find(g->titleId);
-        if (it != settings_.titlePlaytime.end()) playedSeconds = it->second;
-    }
-    if (playedSeconds > 0) {
-        std::string playedText = trf(Str::PlaytimePlayed, formatPlaytime(playedSeconds));
-        int w = fonts_.semibold.measure(playedText, 24);
-        Rect pill{nextBadgeX, play.y + 14, w + 44, 48};
-        c.fillRect(pill, rgba(0, 0, 0, 150), 24);
-        fonts_.semibold.draw(c, playedText, pill.x + 22, pill.y + 12, 24, kWhite);
-        nextBadgeX += pill.w + 16;
-    }
-    std::vector<Hint> hints = {
-        {kIconCross, tr(achFocused ? Str::Achievements : Str::Play)},
-        {kIconOptions, tr(Str::GameSettings)},
-        {kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)},
-        {kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)}
+    auto panel = [&](Rect r, Str heading) {
+        c.fillRect(r, glass, 18);
+        c.strokeRect(r, rgba(255, 255, 255, 42), 1, 18);
+        fonts_.bold.draw(c, tr(heading), r.x + 24, r.y + 22, 26, kWhite);
     };
+    panel(friends, Str::FriendsPlayingNow);
+    panel(stats, Str::GameStatistics);
+    panel(captures, Str::Captures);
+
+    if (g->friends.empty()) {
+        const auto lines = fonts_.regular.wrap(tr(Str::NoFriendsPlaying), 22, friends.w - 52, 3);
+        int y = friends.y + 170;
+        for (const auto& line : lines) {
+            const int tw = fonts_.regular.measure(line, 22);
+            fonts_.regular.draw(c, line, friends.x + (friends.w - tw) / 2, y, 22, rgba(194, 202, 214));
+            y += 34;
+        }
+    } else {
+        const int count = std::min<int>(4, static_cast<int>(g->friends.size()));
+        for (int i = 0; i < count; ++i) {
+            const FriendPlaying& friendInfo = g->friends[static_cast<size_t>(i)];
+            const int y = friends.y + 76 + i * 78;
+            c.fillCircle(static_cast<float>(friends.x + 52), static_cast<float>(y + 24), 25, rgba(64, 83, 102));
+            if (!friendInfo.gamerpicUrl.empty())
+                if (auto avatar = images_.get(friendInfo.gamerpicUrl, 50, 50)) c.drawImage(*avatar, friends.x + 27, y, 255, -1);
+            c.fillCircle(static_cast<float>(friends.x + 85), static_cast<float>(y + 45), 6, kGreen);
+            fonts_.semibold.draw(c, friendInfo.gamertag, friends.x + 100, y + 12, 22, kWhite);
+            fonts_.regular.draw(c, tr(Str::FriendsPlayingNow), friends.x + 100, y + 42, 17, rgba(170, 181, 196));
+        }
+    }
+
+    fonts_.semibold.draw(c, trf(Str::PlaytimePlayed, formatPlaytime([&] {
+        uint64_t seconds = 0;
+        if (!g->productId.empty()) { auto it = settings_.titlePlaytime.find(g->productId); if (it != settings_.titlePlaytime.end()) seconds = it->second; }
+        if (!seconds && !g->titleId.empty()) { auto it = settings_.titlePlaytime.find(g->titleId); if (it != settings_.titlePlaytime.end()) seconds = it->second; }
+        return seconds;
+    }())), stats.x + 24, stats.y + 78, 22, rgba(228, 232, 238));
+    fonts_.semibold.draw(c, tr(Str::Achievements), stats.x + 24, stats.y + 133, 22, rgba(228, 232, 238));
+    auto ach = achievements_.find(g->xboxTitleId);
+    if (!g->xboxTitleId.empty() && ach != achievements_.end() && ach->second.totalCount > 0) {
+        const auto& data = ach->second;
+        drawGamerscoreBadge(c, static_cast<float>(stats.x + 46), static_cast<float>(stats.y + 191), 15.0f);
+        const std::string progress = std::to_string(data.unlockedCount) + " / " + std::to_string(data.totalCount);
+        fonts_.bold.draw(c, progress, stats.x + 74, stats.y + 164, 30, kWhite);
+        const std::string score = std::to_string(data.unlockedGamerscore) + " / " + std::to_string(data.totalGamerscore) + " G";
+        fonts_.semibold.draw(c, score, stats.x + 76, stats.y + 202, 20, rgba(198, 205, 216));
+        const float fraction = static_cast<float>(data.unlockedCount) / static_cast<float>(data.totalCount);
+        Rect bar{stats.x + 24, stats.y + 244, stats.w - 48, 8};
+        c.fillRect(bar, rgba(255, 255, 255, 45), 4);
+        c.fillRect({bar.x, bar.y, static_cast<int>(bar.w * std::clamp(fraction, 0.0f, 1.0f)), bar.h}, kGreen, 4);
+    } else {
+        fonts_.regular.draw(c, tr(Str::NoAchievements), stats.x + 24, stats.y + 174, 20, rgba(194, 202, 214));
+    }
+    std::string accessText = effectivePlayable ? std::string(tr(Str::Play))
+        : (g->plan > 0 && !includedWithAccountPlan ? std::string(tr(Str::GamePassRequired))
+           : (g->purchasable && !isF2P ? std::string(tr(Str::BuyToPlay))
+              : (planName ? trf(Str::IncludedWithPlan, planName) : std::string(tr(Str::NotPlayable)))));
+    if (g->purchasable && !effectivePlayable && !isF2P) {
+        for (const auto& line : fonts_.regular.wrap(accessText, 17, 220, 2))
+            fonts_.regular.draw(c, line, stats.x + 24, stats.y + 278, 17, rgba(225, 190, 150));
+        auto price = prices_.find(g->productId);
+        if (price != prices_.end()) fonts_.bold.draw(c, price->second.now, stats.x + 24, stats.y + 324, 26, kWhite);
+        const int qrSize = 96;
+        Rect qr = drawQr(c, "https://www.xbox.com/games/store/p/" + g->productId,
+                         stats.x + stats.w - qrSize - 18, stats.y + 308, qrSize);
+        if (qr.w > 0) {
+            const char* scan = tr(Str::ScanToBuy);
+            const int textW = fonts_.semibold.measure(scan, 14);
+            fonts_.semibold.draw(c, scan, qr.x + (qr.w - textW) / 2, qr.y + qr.h + 2, 14, kWhite);
+        }
+        for (const auto& line : fonts_.regular.wrap(tr(Str::BuyHint), 14, 210, 2))
+            fonts_.regular.draw(c, line, stats.x + 24, stats.y + 358, 14, rgba(195, 202, 214));
+    } else {
+        for (const auto& line : fonts_.regular.wrap(accessText, 18, stats.w - 48, 2))
+            fonts_.regular.draw(c, line, stats.x + 24, stats.y + 286, 18,
+                                effectivePlayable ? rgba(125, 220, 164) : rgba(225, 190, 150));
+    }
+
+    const Rect preview{captures.x + 18, captures.y + 68, captures.w - 36, 238};
+    c.fillRect(preview, rgba(18, 24, 34), 12);
+    if (!g->heroUrl.empty()) {
+        if (auto art = images_.get(g->heroUrl, preview.w, preview.h)) c.drawImage(*art, preview.x, preview.y, 235, 12);
+    } else {
+        c.fillCircle(static_cast<float>(preview.x + preview.w / 2), static_cast<float>(preview.y + 74), 34, rgba(255, 255, 255, 70));
+        c.fillRect({preview.x + preview.w / 2 - 62, preview.y + 128, 124, 64}, rgba(255, 255, 255, 45), 12);
+    }
+    c.gradientV({preview.x, preview.y + preview.h - 74, preview.w, 74}, rgba(0, 0, 0, 0), rgba(0, 0, 0, 185));
+    int captureY = captures.y + 324;
+    for (const auto& line : fonts_.regular.wrap(tr(Str::NoCloudCaptures), 18, captures.w - 44, 3)) {
+        fonts_.regular.draw(c, line, captures.x + 22, captureY, 18, rgba(205, 211, 220));
+        captureY += 25;
+    }
+
+    if (!g->ratingDescriptors.empty()) {
+        std::string descriptors;
+        for (const auto& d : g->ratingDescriptors) {
+            std::string candidate = descriptors.empty() ? d : descriptors + "  •  " + d;
+            if (fonts_.regular.measure(candidate, 18) > captures.w - 44) break;
+            descriptors = candidate;
+        }
+        if (!descriptors.empty())
+            fonts_.regular.draw(c, descriptors, captures.x + 22, captures.y + captures.h - 29, 16, rgba(174, 184, 198));
+    }
+
+    // Action row stays usable with the same Cross/left-right semantics and
+    // mouse hit regions. A purchasable cloud title can be attempted even if the
+    // local ownership/plan snapshot is uncertain; Xbox decides the session.
+    const int actionY = 834;
+    if (canAttemptLaunchLocked(*g)) {
+        Rect play{kMargin, actionY, 365, 82};
+        playRect_ = play;
+        if (playFocused) c.strokeRect({play.x - 7, play.y - 7, play.w + 14, play.h + 14}, kWhite, 4, 43);
+        c.fillRect(play, playFocused ? kGreen : rgba(16, 124, 65, 205), 38);
+        const float cx = static_cast<float>(play.x + 52), cy = static_cast<float>(play.y + play.h / 2);
+        c.line(cx - 7, cy - 12, cx - 7, cy + 12, 4, kWhite);
+        c.line(cx - 7, cy - 12, cx + 13, cy, 4, kWhite);
+        c.line(cx - 7, cy + 12, cx + 13, cy, 4, kWhite);
+        fonts_.semibold.draw(c, tr(Str::PlayInCloud), play.x + 90, play.y + 23, 30, kWhite);
+        if (hasAchievements) {
+            std::string label = tr(Str::Achievements);
+            if (ach != achievements_.end() && ach->second.totalCount > 0)
+                label = std::to_string(ach->second.unlockedCount) + "/" + std::to_string(ach->second.totalCount);
+            int textW = fonts_.semibold.measure(label, 25);
+            Rect button{play.x + play.w + 28, actionY, std::max(245, textW + 76), 82};
+            achRect_ = button;
+            if (achFocused) c.strokeRect({button.x - 7, button.y - 7, button.w + 14, button.h + 14}, kWhite, 4, 43);
+            c.fillRect(button, achFocused ? kGreen : rgba(255, 255, 255, 35), 38);
+            drawGamerscoreBadge(c, static_cast<float>(button.x + 34), static_cast<float>(button.y + 41), 14.0f);
+            fonts_.semibold.draw(c, label, button.x + 62, button.y + 27, 25, kWhite);
+        }
+        int nextX = hasAchievements ? achRect_.x + achRect_.w + 26 : play.x + play.w + 24;
+        if (queueTitle_ == g->titleId && queueSeconds_ >= 0) {
+            std::string wait = queueSeconds_ < 60 ? trf(Str::QueueSeconds, std::to_string(queueSeconds_))
+                                                  : trf(Str::QueueMinutes, std::to_string((queueSeconds_ + 59) / 60));
+            int w = fonts_.regular.measure(wait, 22);
+            Rect pill{nextX, actionY + 17, w + 36, 48};
+            c.fillRect(pill, rgba(0, 0, 0, 170), 24);
+            fonts_.regular.draw(c, wait, pill.x + 18, pill.y + 11, 22, kWhite);
+            nextX += pill.w + 16;
+        }
+        uint64_t played = 0;
+        if (!g->productId.empty()) { auto it = settings_.titlePlaytime.find(g->productId); if (it != settings_.titlePlaytime.end()) played = it->second; }
+        if (!played && !g->titleId.empty()) { auto it = settings_.titlePlaytime.find(g->titleId); if (it != settings_.titlePlaytime.end()) played = it->second; }
+        if (played) {
+            std::string text = trf(Str::PlaytimePlayed, formatPlaytime(played));
+            int w = fonts_.semibold.measure(text, 21);
+            Rect pill{nextX, actionY + 17, w + 36, 48};
+            c.fillRect(pill, rgba(0, 0, 0, 170), 24);
+            fonts_.semibold.draw(c, text, pill.x + 18, pill.y + 12, 21, kWhite);
+        }
+    } else if (isF2P && !g->playable) {
+        const char* label = tr(Str::ClaimFree);
+        int textW = fonts_.semibold.measure(label, 29);
+        Rect claim{kMargin, actionY, std::max(330, textW + 72), 82};
+        claimRect_ = claim;
+        if (playFocused) c.strokeRect({claim.x - 7, claim.y - 7, claim.w + 14, claim.h + 14}, kWhite, 4, 43);
+        c.fillRect(claim, kGreen, 38);
+        fonts_.semibold.draw(c, label, claim.x + (claim.w - textW) / 2, claim.y + 26, 29, kWhite);
+    } else {
+        Rect locked{kMargin, actionY, 550, 82};
+        c.fillRect(locked, rgba(255, 255, 255, 32), 38);
+        drawLock(c, locked.x + 43, locked.y + locked.h / 2);
+        fonts_.semibold.draw(c, accessText, locked.x + 82, locked.y + 26, 22, kWhite);
+    }
+
+    std::vector<Hint> hints;
+    if (effectivePlayable) hints.push_back({kIconCross, tr(achFocused ? Str::Achievements : Str::Play)});
+    else if (isF2P && !g->playable) hints.push_back({kIconCross, tr(Str::ClaimFree)});
+    hints.push_back({kIconOptions, tr(Str::GameSettings)});
+    hints.push_back({kIconTriangle, tr(favorites_.count(g->productId) ? Str::RemoveFavorite : Str::AddFavorite)});
+    hints.push_back({kIconSquare, tr(hidden_.count(g->productId) ? Str::Unhide : Str::Hide)});
     if (!isAcquired(*g)) hints.push_back({kIconR3, tr(wishlist_.count(g->productId) ? Str::RemoveWishlist : Str::AddWishlist)});
+    if (!effectivePlayable && !g->xboxTitleId.empty()) hints.push_back({kIconL3, tr(Str::Achievements)});
     hints.push_back({kIconCircle, tr(Str::Back)});
     drawHints(c, hints);
     drawToast(c, nowMs);
 }
+
 
 void AppUi::drawLaunching(Canvas& c, uint64_t nowMs) {
     c.clear(kBg);
@@ -1636,12 +1853,21 @@ void AppUi::drawReport(Canvas& c) {
         y += 54;
     }
     y += 24;
-    for (Str s : {Str::ReportScan, Str::ReportIncludes}) {
-        for (const auto& line : fonts_.regular.wrap(tr(s), 26, textW, 4)) {
+    if (reportHeading_ == "Support PBOX") {
+        for (const auto& line : fonts_.regular.wrap("Scan the QR code to open PBOX support, or visit:", 26, textW, 3)) {
             fonts_.regular.draw(c, line, panel.x + 56, y, 26, kGray);
             y += 38;
         }
-        y += 20;
+        y += 18;
+        fonts_.semibold.draw(c, kDashboardSupportUrl, panel.x + 56, y, 24, rgba(104, 235, 185));
+    } else {
+        for (Str s : {Str::ReportScan, Str::ReportIncludes}) {
+            for (const auto& line : fonts_.regular.wrap(tr(s), 26, textW, 4)) {
+                fonts_.regular.draw(c, line, panel.x + 56, y, 26, kGray);
+                y += 38;
+            }
+            y += 20;
+        }
     }
     if (!reportDetail_.empty()) {
         y += 8;
@@ -1704,14 +1930,13 @@ void AppUi::drawQuitPrompt(Canvas& c) {
 
 void AppUi::drawUpdatePrompt(Canvas& c) {
     c.fillRect({0, 0, kW, kH}, rgba(0, 0, 0, 160));
-    constexpr int kPanelW = 1120, kPanelH = 390, kButtonW = 260, kButtonH = 72;
+    constexpr int kPanelW = 960, kPanelH = 340, kButtonW = 260, kButtonH = 72;
     Rect panel{(kW - kPanelW) / 2, (kH - kPanelH) / 2 - 40, kPanelW, kPanelH};
     c.fillRect({panel.x + 8, panel.y + 12, panel.w, panel.h}, rgba(0, 0, 0, 120), 26);  // shadow
     c.fillRect(panel, kPanel, 24);
     c.strokeRect(panel, rgba(255, 255, 255, 50), 2, 24);
     fonts_.bold.draw(c, trf(Str::UpdateAvailable, updateAvailable_), panel.x + 56, panel.y + 48, 44, kWhite);
-    drawQr(c, kPboxUpdatePage, panel.x + panel.w - 54, panel.y + 38, 190, qrcodegen_Ecc_LOW);
-    auto lines = fonts_.regular.wrap(tr(Str::UpdatePrompt), 26, kPanelW - 112 - 230, 2);
+    auto lines = fonts_.regular.wrap(tr(Str::UpdatePrompt), 26, kPanelW - 112, 2);
     for (size_t i = 0; i < lines.size(); ++i)
         fonts_.regular.draw(c, lines[i], panel.x + 56, panel.y + 124 + static_cast<int>(i) * 36, 26, kGray);
 
@@ -1735,6 +1960,78 @@ void AppUi::drawUpdatePrompt(Canvas& c) {
     });
 }
 
+void AppUi::drawUpdateManual(Canvas& c) {
+    // A build that can't install itself (the PS4's): a window with what is new
+    // and a QR code to the release's page; the player downloads it on a phone and
+    // installs it by hand. Nothing is deleted or replaced by the app.
+    std::string currentLang = languageCode(language());
+    if (updateNotesLines_.empty() || updateNotesLang_ != currentLang) formatUpdateNotes();
+
+    constexpr int kW2 = 1440, kH2 = 780;
+    Rect panel = drawModal(c, kW2, kH2, trf(Str::UpdateAvailable, updateAvailable_));
+
+    // "New version X - you have Y"
+    {
+        std::string line = tr(Str::UpdateVersionLine);
+        auto fill = [&](const std::string& value) {
+            size_t at = line.find("%s");
+            if (at != std::string::npos) line.replace(at, 2, value);
+        };
+        fill(updateAvailable_);
+        fill(updateCurrent_);
+        fonts_.semibold.draw(c, line, panel.x + 64, panel.y + 104, 24, rgba(120, 220, 120));
+    }
+
+    // Left: the notes, scrolled with up / down.
+    constexpr int kLineH = 32;
+    const int textX = panel.x + 64, textY = panel.y + 166, textH = 440, textW = 780;
+    c.fillRect({panel.x + 44, textY - 14, textW + 40, textH + 28}, rgba(18, 18, 18, 220), 12);
+    c.strokeRect({panel.x + 44, textY - 14, textW + 40, textH + 28}, rgba(255, 255, 255, 25), 1, 12);
+    const int visibleLines = textH / kLineH;
+    const int totalLines = static_cast<int>(updateNotesLines_.size());
+    updateNotesScroll_ = std::clamp(updateNotesScroll_, 0, updateNotesMaxScroll_);
+    int curY = textY;
+    for (int i = updateNotesScroll_; i < std::min(totalLines, updateNotesScroll_ + visibleLines); ++i) {
+        const auto& fl = updateNotesLines_[static_cast<size_t>(i)];
+        if (!fl.text.empty()) {
+            if (fl.isHeader) fonts_.bold.draw(c, fl.text, textX, curY, 26, kWhite);
+            else if (fl.isSubHeader) fonts_.semibold.draw(c, fl.text, textX, curY, 22, rgba(120, 220, 120));
+            else if (fl.isBullet) fonts_.regular.draw(c, fl.text, textX + 6, curY, 22, rgba(235, 235, 235));
+            else if (fl.isBulletContinuation) fonts_.regular.draw(c, fl.text, textX + 28, curY, 22, rgba(235, 235, 235));
+            else fonts_.regular.draw(c, fl.text, textX, curY, 22, kGray);
+        }
+        curY += kLineH;
+    }
+    if (totalLines > visibleLines) {
+        const int trackX = panel.x + 44 + textW + 40 - 14, trackY = textY - 6, trackH = textH + 12;
+        c.fillRect({trackX, trackY, 6, trackH}, rgba(255, 255, 255, 30), 3);
+        const float ratio = static_cast<float>(visibleLines) / static_cast<float>(totalLines);
+        const int thumbH = std::max(32, static_cast<int>(static_cast<float>(trackH) * ratio));
+        const float pct = updateNotesMaxScroll_ > 0 ? static_cast<float>(updateNotesScroll_) / static_cast<float>(updateNotesMaxScroll_) : 0.0f;
+        c.fillRect({trackX, trackY + static_cast<int>(static_cast<float>(trackH - thumbH) * pct), 6, thumbH}, kWhite, 3);
+    }
+
+    // Right: the QR code of the release's page, what to do with it, and the safety note.
+    const std::string url = std::string(kReleasesTagPage) + updateAvailable_;
+    const int colX = panel.x + 44 + textW + 40 + 40;
+    const int colW = panel.x + panel.w - 44 - colX;
+    Rect qr = drawQr(c, url, colX + colW / 2 + 160, panel.y + 150, 320, qrcodegen_Ecc_MEDIUM);
+    int ty = (qr.w > 0 ? qr.y + qr.h : panel.y + 150) + 22;
+    for (const auto& l : fonts_.semibold.wrap(tr(Str::UpdateScan), 22, colW, 3)) {
+        fonts_.semibold.draw(c, l, colX, ty, 22, kWhite);
+        ty += 31;
+    }
+    ty += 8;
+    for (const auto& l : fonts_.regular.wrap(tr(Str::UpdateManualNote), 20, colW, 4)) {
+        fonts_.regular.draw(c, l, colX, ty, 20, kGray);
+        ty += 28;
+    }
+
+    c.fillRect({0, kH - 80, kW, 80}, kBg);  // the home screen's hints, under the window's
+    drawPads(c);
+    drawHints(c, {{kIconCircle, tr(Str::Back)}});
+}
+
 void AppUi::formatUpdateNotes() {
     updateNotesLines_.clear();
     std::string lang = languageCode(language());
@@ -1744,8 +2041,9 @@ void AppUi::formatUpdateNotes() {
     if (raw.empty()) raw = "No release notes provided.";
 
     constexpr int kModalW = 1200, kModalH = 740;
-    int textW = kModalW - 128 - 28;
-    int textH = kModalH - 175;
+    // The manual window has the notes in a narrower column, beside the QR code.
+    int textW = updateManual_ ? 740 : kModalW - 128 - 28;
+    int textH = updateManual_ ? 440 : kModalH - 175;
 
     size_t pos = 0;
     while (pos < raw.size()) {
@@ -1960,6 +2258,7 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     for (auto& a : rowScroll_) animating_ |= a.step(dt);
     animating_ |= gridScroll_.step(dt);
     animating_ |= resultScroll_.step(dt);
+    animating_ |= dashboardScroll_.step(dt);
     dirty_ = false;
     switch (screen_) {
         case Screen::Splash: drawSplash(c, nowMs); break;
@@ -1976,8 +2275,14 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
         case Screen::Updating: drawUpdating(c, nowMs); break;
         case Screen::Streaming: break;
     }
+    if ((screen_ == Screen::Home || (screen_ == Screen::Splash && startupAccountChooser_)) && accountManagerOpen_ &&
+        !updatePrompt_ && !quitPrompt_) {
+        if (removeAccountConfirmOpen_) drawRemoveAccountConfirmModal(c);
+        else drawAccountManagerModal(c);
+    }
     if (screen_ == Screen::Home && updatePrompt_) {
         if (showingUpdateNotes_) drawUpdateNotesModal(c);
+        else if (updateManual_) drawUpdateManual(c);
         else drawUpdatePrompt(c);
     }
     if (screen_ == Screen::Home && quitPrompt_) drawQuitPrompt(c);

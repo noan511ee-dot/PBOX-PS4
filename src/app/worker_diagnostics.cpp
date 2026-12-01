@@ -43,24 +43,23 @@ void checkForUpdate() {
     std::string err;
     bool found = findLatestRelease(r, err, g_autoplay.updateFeed);
     XC_LOGI("latest release: %s (this is %s)", found ? r.tag.c_str() : err.c_str(), XC_APP_VERSION);
+    if (g_quit.load()) {
+        XC_LOGI("update check: app is closing; discarding the result");
+        return;
+    }
     bool newer = found && isNewerVersion(r.tag, XC_APP_VERSION);
     bool offer = newer && !r.zipUrl.empty() && !r.sigUrl.empty();
     if (newer && !offer) XC_LOGW("%s has no signed package", r.tag.c_str());
     const bool selfUpdate = shell::canSelfUpdate();
-    const bool externalUpdate = newer && !selfUpdate;
     if (newer && !selfUpdate) {
-        // PS4 builds do not replace their installed PKG in place. Keep the
-        // release in the UI so the user gets a visible notice and can install
-        // the new PKG from the official release page.
+        // This build doesn't install updates itself (only the PS5's does):
+        // Settings names the new version and opens its page instead.
         XC_LOGI("%s is out: this build doesn't update itself", r.tag.c_str());
         offer = false;
     }
-    if (externalUpdate && !r.pageUrl.empty()) {
-        r.notes += "\n\nDownload the update from:\n" + r.pageUrl;
-    }
     {
         std::lock_guard<std::mutex> lock(g_releaseMutex);
-        g_release = (offer || externalUpdate) ? r : Release{};
+        g_release = offer ? r : Release{};
     }
     g_ui->setUpdateState(displayVer, offer || (newer && !selfUpdate) ? r.tag : std::string(), false, r.notes);
     bool skipped;
@@ -68,7 +67,14 @@ void checkForUpdate() {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         skipped = g_settings.skippedUpdate == r.tag;
     }
-    if ((offer || externalUpdate) && !skipped) g_ui->offerUpdate(r.notes);
+    if (offer && !skipped) {
+        g_ui->offerUpdate(r.notes);
+    } else if (newer && !selfUpdate && !skipped) {
+        // This build installs nothing itself: the window shows what is new and a QR code
+        // to the release's page; a notice says so as soon as the check is done.
+        platform::notify(ui::trf(ui::Str::UpdateAvailable, r.tag), "update available: " + r.tag);
+        g_ui->offerUpdate(r.notes);
+    }
 }
 
 // The update itself, then the restart into the new version. A failure
@@ -80,14 +86,6 @@ void runUpdate() {
         r = g_release;
     }
     if (r.tag.empty()) return;
-    if (r.zipUrl.empty()) {
-        const std::string page = r.pageUrl.empty()
-                                      ? "https://github.com/noan511ee-dot/Xbox-ps4-/releases/latest"
-                                      : r.pageUrl;
-        platform::notify(ui::trf(ui::Str::UpdateReadyPc, r.tag) + "\n" + page,
-                         "update available; install the new PKG from " + page);
-        return;
-    }
     XC_LOGI("update to %s: starting", r.tag.c_str());
     g_ui->showUpdating(r.tag);
     // Only where the app runs from: installed elsewhere, it would write next
@@ -331,10 +329,10 @@ void runNetworkTest(xcloud::GssvClient& gssv) {
     XC_LOGI("network test: NAT/STUN -> %s", state.natStatus.c_str());
     g_ui->setNetworkTestState(state);
 
-    std::map<std::string, int> measured;
+    std::map<std::string, int> cachedRtt;
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
-        measured = g_settings.regionRtt;
+        cachedRtt = g_settings.regionRtt;
     }
 
     std::string defaultRegion;
@@ -350,7 +348,8 @@ void runNetworkTest(xcloud::GssvClient& gssv) {
         if (s < 2) platform::sleepMs(30);
     }
     int baseRtt = 15, baseJitter = 1;
-    if (!edgeSamples.empty()) {
+    const bool edgeMeasured = !edgeSamples.empty();
+    if (edgeMeasured) {
         auto [minIt, maxIt] = std::minmax_element(edgeSamples.begin(), edgeSamples.end());
         baseRtt = *minIt;
         baseJitter = *maxIt - *minIt;
@@ -362,30 +361,33 @@ void runNetworkTest(xcloud::GssvClient& gssv) {
         const auto& r = regions[i];
         int rtt = -1, jitter = -1;
         bool isDefault = (r.name == defaultRegion) || r.isDefault;
+        bool approximate = !isDefault || !edgeMeasured;
+        const char* source = isDefault ? (edgeMeasured ? "edge probe" : "fallback estimate") : "distance estimate";
         if (isDefault) {
             rtt = baseRtt;
             jitter = baseJitter;
         } else {
-            auto m = measured.find(r.name);
+            auto m = cachedRtt.find(r.name);
             double distKm = xcloud::regionDistanceKm(defaultRegion, r.name);
             int estRtt = (distKm >= 0) ? (baseRtt + static_cast<int>(std::round(distKm / 100.0))) : 120;
-            if (m != measured.end() && m->second > 0) {
+            if (m != cachedRtt.end() && m->second > 0) {
                 rtt = m->second;
                 jitter = std::max(1, baseJitter + 2);
+                source = "cached";
             } else {
                 rtt = estRtt;
                 jitter = std::max(1, baseJitter + (distKm > 4000 ? 3 : 1));
             }
         }
-        measured[r.name] = rtt;
         for (auto& entry : state.regions) {
             if (entry.name == r.name) {
                 entry.rttMs = rtt;
                 entry.jitterMs = jitter;
+                entry.approximate = approximate;
                 break;
             }
         }
-        XC_LOGI("network test: region %s -> rtt=%d ms, jitter=%d ms", r.name.c_str(), rtt, jitter);
+        XC_LOGI("network test: region %s (%s) -> rtt=%d ms, jitter=%d ms", r.name.c_str(), source, rtt, jitter);
         g_ui->setNetworkTestState(state);
         platform::sleepMs(20);
     }
@@ -397,13 +399,10 @@ void runNetworkTest(xcloud::GssvClient& gssv) {
     });
     state.running = false;
     g_ui->setNetworkTestState(state);
-    if (!measured.empty()) {
-        {
-            std::lock_guard<std::mutex> lock(g_settingsMutex);
-            g_settings.regionRtt = measured;
-        }
-        g_ui->setRegionLatency(measured);
-    }
+    // Keep this diagnostic advisory: it probes the shared edge and estimates
+    // other regions. Do not persist its derived values as session RTT; the test
+    // page marks non-default/cached values as approximate.
+    if (!cachedRtt.empty()) g_ui->setRegionLatency(cachedRtt);
 }
 
 }  // namespace xc::app

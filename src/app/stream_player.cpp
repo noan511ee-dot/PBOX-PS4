@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 #include "app/stream_player.h"
 
+#include "app/stream_metrics.h"
 #include "display/display.h"
 #include "input/controller.h"
 #include "media/audio_out.h"
@@ -24,6 +25,7 @@
 #include <condition_variable>
 #include <exception>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -41,6 +43,7 @@ namespace {
 // Keep less than one second of 60 fps video queued. This favors control
 // latency over replaying an old burst after mobile-network jitter.
 constexpr size_t kMaxQueuedFrames = 48;
+constexpr uint64_t kNoVideoTimestamp = std::numeric_limits<uint64_t>::max();
 
 // True when an Annex B access unit holds an IDR slice (NAL type 5).
 bool hasIdrSlice(const std::vector<uint8_t>& au) {
@@ -65,18 +68,27 @@ struct StreamPlayer::Impl {
     }
     stream::StreamCallbacks callbacks;
     stream::StreamOptions options;
-    // Reconnecting after a lost connection, as the xbox.com client does: up
-    // to 20 attempts a second apart while the cloud session is still there.
+    // Reconnecting after a lost connection: at most 20 attempts with a short,
+    // capped retry delay while the cloud session is still there.
     std::atomic<bool> reconnecting{false};
     std::atomic<bool> titleFocused{true};
     int reconnectAttempts = 0;
+    uint64_t reconnectRetryAtMs = 0;
     std::atomic<uint32_t> reconnects{0};
     uint64_t lastRtpPackets = 0, lastAudioPackets = 0;
-    // Monotonic watchdog timestamp. Packet counters are sampled only once per
-    // worker tick and can hide a real stall when tick cadence varies.
-    std::atomic<uint64_t> lastVideoPacketMs{0};
     int silentTicks = 0;
     uint64_t lastSilenceKeyframeMs = 0;
+    uint64_t lastVideoRtpProgressMs = 0;
+    std::atomic<uint64_t> lastVideoAccessUnitMs{0}, lastVideoDecodeProgressMs{0};
+    std::atomic<uint64_t> firstVideoAccessUnitMs{kNoVideoTimestamp};
+    std::atomic<uint64_t> lastVideoShownMs{0}, lastAudioProgressMs{0};
+    uint64_t sessionStartedMs = 0;
+    uint64_t sessionVideoFramesStart = 0, sessionDecodedFramesStart = 0;
+    uint64_t sessionShownFramesStart = 0, sessionAudioPacketsStart = 0;
+    enum class PipelineStall { None, AccessUnit, Decoder, Presentation };
+    PipelineStall pipelineStall = PipelineStall::None;
+    uint64_t pipelineStallSinceMs = 0;
+    bool audioQuietLogged = false;
 
     std::mutex mutex;
     std::condition_variable cv;
@@ -89,6 +101,9 @@ struct StreamPlayer::Impl {
         uint64_t firstPacketUs = 0;  // its first packet came (before the retransmission wait), 0 unknown
     };
     std::deque<VideoFrame> frames;
+    // After a queue overrun, inter frames may depend on reference pictures
+    // that were discarded. Do not feed them to the decoder until a fresh IDR.
+    bool waitingForVideoKeyframe = false;  // guarded by mutex
     std::atomic<bool> running{false};
     std::string endReason;
     platform::Thread videoThread, audioThread;
@@ -102,7 +117,7 @@ struct StreamPlayer::Impl {
 
     media::AudioDecoder audioDecoder;
     std::vector<float> pcm;
-    std::atomic<uint64_t> videoFrames{0}, decodedFrames{0}, droppedFrames{0}, audioPackets{0};
+    std::atomic<uint64_t> videoFrames{0}, decodedFrames{0}, droppedFrames{0}, audioPackets{0}, shownFrames{0};
     std::atomic<uint64_t> decodeFailures{0}, queueResets{0}, keyframeRequests{0};
     std::atomic<bool> keyframeWanted{false};
     std::atomic<uint32_t> pictureSize{0};  // width << 16 | height
@@ -130,6 +145,7 @@ struct StreamPlayer::Impl {
     std::mutex snapshotMutex;
     std::string snapshotPath;
     std::string screenPath;  // video thread only
+    std::mutex keyframeRequestMutex;
     uint64_t lastKeyframeRequestMs = 0;
     // The game's text requests not yet taken, and those it withdrew (mutex).
     std::deque<stream::TextInputRequest> textRequests;
@@ -254,6 +270,26 @@ struct StreamPlayer::Impl {
 
     explicit Impl(xcloud::GssvClient& g) : gssv(g) {}
 
+    void resetProgressWatch(uint64_t now) {
+        sessionStartedMs = now;
+        lastVideoRtpProgressMs = now;
+        lastVideoAccessUnitMs = now;
+        lastVideoDecodeProgressMs = now;
+        firstVideoAccessUnitMs = kNoVideoTimestamp;
+        lastVideoShownMs = now;
+        lastAudioProgressMs = now;
+        sessionVideoFramesStart = videoFrames.load();
+        sessionDecodedFramesStart = decodedFrames.load();
+        sessionShownFramesStart = shownFrames.load();
+        sessionAudioPacketsStart = audioPackets.load();
+        lastRtpPackets = 0;
+        lastAudioPackets = sessionAudioPacketsStart;
+        silentTicks = 0;
+        pipelineStall = PipelineStall::None;
+        pipelineStallSinceMs = 0;
+        audioQuietLogged = false;
+    }
+
     void end(const std::string& reason) {
         closeMic();
         {
@@ -322,10 +358,8 @@ struct StreamPlayer::Impl {
                 for (int i = 0; i < input::kMaxPads; ++i) {
                     if (dirty[i]) s->sendGamepad(pads[i]);
                 }
-                // Mouse motion is latency-sensitive. Send it before a burst
-                // of keyboard events so a key repeat cannot delay aiming.
-                for (const auto& m : mouse) s->sendMouse(m);
                 if (!keys.empty()) s->sendKeys(keys);
+                for (const auto& m : mouse) s->sendMouse(m);
             }
         }
     }
@@ -497,14 +531,12 @@ struct StreamPlayer::Impl {
                 cur.isHw = latestPic.isHw;
                 cur.arrivalUs = latestPic.arrivalUs;
                 cur.seq = latestPic.seq;
-                if (!cur.isHw) {
-                    cur.yPlane.swap(latestPic.yPlane);
-                    cur.uPlane.swap(latestPic.uPlane);
-                    cur.vPlane.swap(latestPic.vPlane);
-                    cur.pic.y = cur.yPlane.data();
-                    cur.pic.u = cur.uPlane.data();
-                    cur.pic.v = cur.pic.format == media::Picture::Format::Nv12 ? nullptr : cur.vPlane.data();
-                }
+                cur.yPlane.swap(latestPic.yPlane);
+                cur.uPlane.swap(latestPic.uPlane);
+                cur.vPlane.swap(latestPic.vPlane);
+                cur.pic.y = cur.yPlane.data();
+                cur.pic.u = cur.uPlane.data();
+                cur.pic.v = cur.pic.format == media::Picture::Format::Nv12 ? nullptr : cur.vPlane.data();
             }
 
             bool screenshot = saveSnapshotIfAsked(cur.pic);
@@ -559,6 +591,8 @@ struct StreamPlayer::Impl {
                         uint64_t lat = shownAt - q.second;
                         displayUs += lat;
                         ++displayCount;
+                        ++shownFrames;
+                        lastVideoShownMs = platform::nowMs();
                         atomicMax(displayMaxUs, lat);
                     }
                 }
@@ -592,7 +626,7 @@ struct StreamPlayer::Impl {
             return;
         }
         isHwDecode = decoder->isHardware();
-        const bool useAsyncPresent = display::caps().asyncPresent;
+        bool useAsyncPresent = display::caps().asyncPresent;
         platform::Thread presentThread;
         if (useAsyncPresent) {
             {
@@ -601,7 +635,7 @@ struct StreamPlayer::Impl {
                 consumedPicSeq = 0;
                 presentStop = false;
             }
-            platform::startThread(presentThread, [this] {
+            if (!platform::startThread(presentThread, [this] {
                 try {
                     asyncPresentLoop();
                 } catch (const std::exception& e) {
@@ -611,7 +645,10 @@ struct StreamPlayer::Impl {
                     XC_LOGE("present thread recovered from unknown exception");
                     end("display pipeline failed safely");
                 }
-            }, 512u << 10);
+            }, 512u << 10)) {
+                useAsyncPresent = false;
+                XC_LOGW("could not start the asynchronous display thread; using inline presentation");
+            }
         }
         struct PresentJoinGuard {
             Impl* self;
@@ -644,6 +681,9 @@ struct StreamPlayer::Impl {
         uint64_t lastShownId = 0, lastPresentedId = 0;
         uint64_t lastFramePresentUs = 0;
         const uint64_t maxLagUs = uint64_t{display::caps().maxVideoLagMs} * 1000;
+        // Decoder-owned planes may be recycled by the next decode call.
+        // Keep reusable snapshots for the asynchronous presenter.
+        std::vector<uint8_t> asyncY, asyncU, asyncV;
         bool lagAwaitingIdr = false;
         // Display latency: from the frame's arrival (and from its first
         // packet) to the TV, once the GPU says it is on the screen.
@@ -657,6 +697,8 @@ struct StreamPlayer::Impl {
                 uint64_t lat = shownAt - q.arrivalUs;
                 displayUs += lat;
                 ++displayCount;
+                ++shownFrames;
+                lastVideoShownMs = platform::nowMs();
                 atomicMax(displayMaxUs, lat);
             }
             if (q.firstPacketUs && shownAt > q.firstPacketUs) {
@@ -776,6 +818,7 @@ struct StreamPlayer::Impl {
                 if (!decoder->pending()) ++decodeFailures;
                 continue;
             }
+            lastVideoDecodeProgressMs = platform::nowMs();
             ++decodedFrames;
             if (decoder->lastQp() >= 0) {
                 qpSumX100 += static_cast<uint64_t>(decoder->lastQp() * 100);
@@ -783,6 +826,17 @@ struct StreamPlayer::Impl {
             }
             pictureSize = (static_cast<uint32_t>(pic.width) << 16) | static_cast<uint32_t>(pic.height);
             if (useAsyncPresent) {
+                const size_t yBytes = static_cast<size_t>(pic.strideY) * static_cast<size_t>(pic.height);
+                const size_t uvH = (static_cast<size_t>(pic.height) + 1) / 2;
+                const size_t uBytes = static_cast<size_t>(pic.strideU) * uvH;
+                asyncY.assign(pic.y, pic.y + yBytes);
+                asyncU.assign(pic.u, pic.u + uBytes);
+                if (pic.format != media::Picture::Format::Nv12 && pic.v) {
+                    const size_t vBytes = static_cast<size_t>(pic.strideV) * uvH;
+                    asyncV.assign(pic.v, pic.v + vBytes);
+                } else {
+                    asyncV.clear();
+                }
                 {
                     std::lock_guard<std::mutex> lock(presentMutex);
                     if (latestPic.seq > consumedPicSeq) {
@@ -793,18 +847,13 @@ struct StreamPlayer::Impl {
                     latestPic.known = known;
                     latestPic.isHw = decoder->isHardware();
                     latestPic.arrivalUs = frame.arrivalUs;
+                    latestPic.yPlane.swap(asyncY);
+                    latestPic.uPlane.swap(asyncU);
+                    latestPic.vPlane.swap(asyncV);
+                    latestPic.pic.y = latestPic.yPlane.data();
+                    latestPic.pic.u = latestPic.uPlane.data();
+                    latestPic.pic.v = pic.format == media::Picture::Format::Nv12 ? nullptr : latestPic.vPlane.data();
                     ++latestPic.seq;
-                    if (!latestPic.isHw) {
-                        size_t yBytes = static_cast<size_t>(pic.strideY) * pic.height;
-                        size_t uvH = (pic.height + 1) / 2;
-                        size_t uBytes = static_cast<size_t>(pic.strideU) * uvH;
-                        latestPic.yPlane.assign(pic.y, pic.y + yBytes);
-                        latestPic.uPlane.assign(pic.u, pic.u + uBytes);
-                        if (pic.format != media::Picture::Format::Nv12 && pic.v) {
-                            size_t vBytes = static_cast<size_t>(pic.strideV) * uvH;
-                            latestPic.vPlane.assign(pic.v, pic.v + vBytes);
-                        }
-                    }
                 }
                 presentCv.notify_one();
                 continue;
@@ -898,7 +947,10 @@ struct StreamPlayer::Impl {
                     keyframeWanted = true;
                     return;
                 }
-                lastVideoPacketMs = platform::nowMs();
+                const uint64_t accessUnitMs = platform::nowMs();
+                lastVideoAccessUnitMs = accessUnitMs;
+                uint64_t unset = kNoVideoTimestamp;
+                firstVideoAccessUnitMs.compare_exchange_strong(unset, accessUnitMs);
                 if (++videoFrames == 1) XC_LOGI("first video frame received: %zu bytes", n);
                 static int lastProfile = -1, lastLevel = -1;
                 if (lastProfile == -1) {
@@ -916,16 +968,35 @@ struct StreamPlayer::Impl {
                         break;
                     }
                 }
-                std::lock_guard<std::mutex> lock(mutex);
-                if (frames.size() >= kMaxQueuedFrames) {
-                // Hopelessly behind: start over from the next key frame.
-                ++queueResets;
-                frames.clear();
-                keyframeWanted = true;
+                VideoFrame queuedFrame{std::vector<uint8_t>(d, d + n), rtpTimestamp,
+                                       stream::clockMs(), platform::nowUs(), firstPacketUs};
+                bool queued = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    if (frames.size() >= kMaxQueuedFrames) {
+                        // Hopelessly behind: discard stale compressed data and
+                        // wait for an IDR so decode never resumes from missing references.
+                        ++queueResets;
+                        droppedFrames.fetch_add(frames.size());
+                        frames.clear();
+                        waitingForVideoKeyframe = true;
+                        keyframeWanted = true;
+                    }
+                    if (waitingForVideoKeyframe) {
+                        if (hasIdrSlice(queuedFrame.data)) {
+                            waitingForVideoKeyframe = false;
+                        } else {
+                            ++droppedFrames;
+                            keyframeWanted = true;
+                        }
+                    }
+                    if (!waitingForVideoKeyframe) {
+                        frames.push_back(std::move(queuedFrame));
+                        queued = true;
+                    }
                 }
-                frames.push_back(
-                    {std::vector<uint8_t>(d, d + n), rtpTimestamp, stream::clockMs(), platform::nowUs(), firstPacketUs});
-                cv.notify_one();
+                if (queued) cv.notify_one();
+                else requestKeyframeIfWanted();
             } catch (const std::exception& e) {
                 keyframeWanted = true;
                 XC_LOGE("video callback recovered from exception: %s", e.what());
@@ -938,20 +1009,24 @@ struct StreamPlayer::Impl {
             try {
                 if (!d || n == 0) return;
                 if (++audioPackets == 1) XC_LOGI("first audio packet: %zu bytes (timestamp %u)", n, rtpTimestamp);
-                std::lock_guard<std::mutex> lock(audioMutex_);
-                if (audioPackets_.size() >= 50) {
-                    // Keep the live edge when a mobile burst made the audio
-                    // queue too deep; retaining old packets only adds delay.
-                    audioPackets_.pop_front();
+                lastAudioProgressMs = platform::nowMs();
+                QueuedAudioPacket queuedPacket{std::vector<uint8_t>(d, d + n), rtpTimestamp};
+                {
+                    std::lock_guard<std::mutex> lock(audioMutex_);
+                    if (audioPackets_.size() >= 50) {
+                        // Keep the live edge when a mobile burst made the audio
+                        // queue too deep; retaining old packets only adds delay.
+                        audioPackets_.pop_front();
+                    }
+                    auto it = audioPackets_.end();
+                    while (it != audioPackets_.begin()) {
+                        auto prev = it - 1;
+                        int32_t diff = static_cast<int32_t>(rtpTimestamp - prev->rtpTimestamp);
+                        if (diff >= 0) break;
+                        it = prev;
+                    }
+                    audioPackets_.insert(it, std::move(queuedPacket));
                 }
-                auto it = audioPackets_.end();
-                while (it != audioPackets_.begin()) {
-                    auto prev = it - 1;
-                    int32_t diff = static_cast<int32_t>(rtpTimestamp - prev->rtpTimestamp);
-                    if (diff >= 0) break;
-                    it = prev;
-                }
-                audioPackets_.insert(it, {std::vector<uint8_t>(d, d + n), rtpTimestamp});
                 audioCv.notify_one();
             } catch (const std::exception& e) {
                 XC_LOGE("audio callback recovered from exception: %s", e.what());
@@ -1057,6 +1132,7 @@ struct StreamPlayer::Impl {
         if (const char* loss = std::getenv("XC_SIM_LOSS")) opts.simulatedVideoLoss = std::atoi(loss);
         callbacks = cb;
         options = opts;
+        resetProgressWatch(platform::nowMs());
         try {
             {
                 std::lock_guard<std::mutex> lock(sessionMutex);
@@ -1102,16 +1178,29 @@ struct StreamPlayer::Impl {
 
     // One reconnection attempt (worker thread, from tick()).
     void reconnect() {
+        if (reconnects.load() >= 60) {
+            XC_LOGE("stream recovery limit reached after 60 successful reconnects");
+            end("the stream reached its safe reconnection limit");
+            return;
+        }
+        const uint64_t now = platform::nowMs();
+        if (now < reconnectRetryAtMs) return;
+        reconnectRetryAtMs = 0;
         if (reconnectAttempts == 0) platform::notify(ui::tr(ui::Str::Reconnecting));
-        if (++reconnectAttempts > 20) {
+        if (++reconnectAttempts > 60) {
             end("the connection was lost and couldn't be restored");
             return;
         }
+        auto deferFailedRetry = [this] {
+            const unsigned exponent = static_cast<unsigned>(std::min(reconnectAttempts - 1, 4));
+            reconnectRetryAtMs = platform::nowMs() + (500u << exponent);  // 500 ms up to a capped 8 s
+        };
         // Only while the cloud session is still there to connect to.
         xcloud::SessionStatus status;
         std::string err;
         if (!gssv.sessionState(status, err)) {
             XC_LOGW("reconnect %d: no session state (%s)", reconnectAttempts, err.c_str());
+            deferFailedRetry();
             return;  // the network may not be back yet
         }
         if (status.state == xcloud::SessionState::Provisioning ||
@@ -1140,27 +1229,37 @@ struct StreamPlayer::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             frames.clear();
+            waitingForVideoKeyframe = true;
         }
+        {
+            std::lock_guard<std::mutex> lock(audioMutex_);
+            audioPackets_.clear();
+        }
+        audioCv.notify_all();
         stream::StreamOptions opts = options;
         opts.connectTimeoutMs = 8000;
         std::shared_ptr<stream::StreamSession> next;
         try {
             next = std::make_shared<stream::StreamSession>(gssv, callbacks, opts);
+            resetProgressWatch(platform::nowMs());
             // Cleared first: the new session's own failure must count again.
             reconnecting = false;
             if (!next->start(err)) {
                 XC_LOGW("reconnect %d failed: %s", reconnectAttempts, err.c_str());
+                deferFailedRetry();
                 reconnecting = true;
                 return;
             }
         } catch (const std::exception& e) {
             err = std::string("reconnect exception: ") + e.what();
             XC_LOGW("reconnect %d failed: %s", reconnectAttempts, err.c_str());
+            deferFailedRetry();
             reconnecting = true;
             return;
         } catch (...) {
             err = "reconnect exception: unknown exception";
             XC_LOGW("reconnect %d failed: %s", reconnectAttempts, err.c_str());
+            deferFailedRetry();
             reconnecting = true;
             return;
         }
@@ -1171,10 +1270,7 @@ struct StreamPlayer::Impl {
         updateMicState();
         XC_LOGI("reconnected after %d attempt(s)", reconnectAttempts);
         reconnectAttempts = 0;
-        silentTicks = 0;
-        lastRtpPackets = 0;
-        lastAudioPackets = 0;
-        lastVideoPacketMs = platform::nowMs();
+        reconnectRetryAtMs = 0;
         lastSilenceKeyframeMs = 0;
         ++reconnects;
         keyframeWanted = true;
@@ -1280,68 +1376,138 @@ struct StreamPlayer::Impl {
         }
     }
 
-    // Video thread only (data channel sends are thread-safe).
+    // Called by both the video thread and the once-a-second watchdog.
     void requestKeyframeIfWanted() {
-        uint64_t now = platform::nowMs();
-        if (keyframeWanted && now - lastKeyframeRequestMs > 500) {
-            auto s = current();
-            if (!s) return;
-            keyframeWanted = false;
+        std::shared_ptr<stream::StreamSession> s;
+        {
+            std::lock_guard<std::mutex> lock(keyframeRequestMutex);
+            uint64_t now = platform::nowMs();
+            if (!keyframeWanted.load() || now - lastKeyframeRequestMs <= 500) return;
+            s = current();
+            if (!s || !keyframeWanted.exchange(false)) return;
             lastKeyframeRequestMs = now;
             ++keyframeRequests;
-            s->requestKeyframe();
         }
+        s->requestKeyframe();
     }
 
-    // About once a second (worker thread).
+    // About once a second (worker thread). Health ages use the platform's
+    // monotonic clock, while stream::clockMs() remains for frame metadata.
     void tick() {
         if (!running) return;
         if (reconnecting) return reconnect();
         auto s = current();
         if (!s) return;
         s->tick();
-        // xCloud sends video all the time, even for a still picture: three
-        // seconds without a packet is a dead connection, long before WebRTC
-        // notices. With the sound still coming, the connection is alive and
-        // the picture only paused (a home Xbox does it while a game starts
-        // and switches display modes): up to 15 s then.
-        uint64_t now = platform::nowMs();
+        const bool iceRecovering = s->isIceRecovering();
+        const uint64_t now = platform::nowMs();
         uint64_t packets = s->videoStats().packets;
-        uint64_t audio = audioPackets;
+        const bool packetProgress = packets != lastRtpPackets;
+        if (packetProgress) lastVideoRtpProgressMs = now;
+        uint64_t audio = audioPackets.load();
         bool audioAlive = audio != lastAudioPackets;
         lastAudioPackets = audio;
-        silentTicks = packets == lastRtpPackets ? silentTicks + 1 : 0;
+        silentTicks = packetProgress ? 0 : silentTicks + 1;
         lastRtpPackets = packets;
-        if (silentTicks >= 1 && now - lastSilenceKeyframeMs >= 1000) {
+        const uint64_t units = videoFrames.load();
+        const uint64_t decoded = decodedFrames.load();
+        const uint64_t shown = shownFrames.load();
+        const bool hasAccessUnits = units > sessionVideoFramesStart;
+        const bool hasDecoded = decoded > sessionDecodedFramesStart;
+        const bool hasShown = shown > sessionShownFramesStart;
+        const bool hasAudio = audio > sessionAudioPacketsStart;
+        const uint64_t auAge = now - lastVideoAccessUnitMs.load();
+        const uint64_t firstAccessUnitMs = firstVideoAccessUnitMs.load();
+        const uint64_t decodeAge = videoDecodeWatchAgeMs(
+            hasDecoded, firstAccessUnitMs != kNoVideoTimestamp, now,
+            lastVideoDecodeProgressMs.load(), firstAccessUnitMs);
+        const uint64_t shownAge = now - lastVideoShownMs.load();
+
+        if (audioAlive) audioQuietLogged = false;
+        if (hasAudio && hasAccessUnits && now - lastAudioProgressMs.load() >= 5000 && !audioQuietLogged) {
+            XC_LOGW("media watchdog: audio packets quiet for %llu ms while video continues; no stream settings changed",
+                    static_cast<unsigned long long>(now - lastAudioProgressMs.load()));
+            audioQuietLogged = true;
+        }
+
+        constexpr uint64_t kStageRecentMs = 1500;
+        constexpr uint64_t kStageSuspectMs = 2000;
+        // A confirmed pipeline stall already passed the 2 s suspect window;
+        // shorten the additional wait before recovery without reacting to brief jitter.
+        constexpr uint64_t kStageRecoverMs = 2500;
+        PipelineStall stalledAt = PipelineStall::None;
+        if (packets > 0 && now - lastVideoRtpProgressMs < kStageRecentMs &&
+            ((hasAccessUnits && auAge >= kStageSuspectMs) ||
+             (!hasAccessUnits && now - sessionStartedMs >= 10000))) {
+            stalledAt = PipelineStall::AccessUnit;
+        } else if (videoDecoderStalled(hasAccessUnits, auAge, decodeAge, kStageRecentMs, kStageSuspectMs)) {
+            stalledAt = PipelineStall::Decoder;
+        } else if (hasDecoded && decodeAge < kStageRecentMs &&
+                   (hasShown ? shownAge >= kStageSuspectMs : now - sessionStartedMs >= 10000)) {
+            stalledAt = PipelineStall::Presentation;
+        }
+        auto stageName = [](PipelineStall stage) -> const char* {
+            switch (stage) {
+            case PipelineStall::AccessUnit: return "RTP-to-access-unit";
+            case PipelineStall::Decoder: return "video decoder";
+            case PipelineStall::Presentation: return "last-frame presentation";
+            case PipelineStall::None: return "none";
+            }
+            return "unknown";
+        };
+        if (stalledAt != pipelineStall) {
+            pipelineStall = stalledAt;
+            pipelineStallSinceMs = now;
+            if (stalledAt != PipelineStall::None) {
+                if (stalledAt == PipelineStall::AccessUnit || stalledAt == PipelineStall::Decoder)
+                    keyframeWanted = true;
+                XC_LOGW("media watchdog: %s stalled; RTP age %llu ms, access-unit age %llu ms, decode age %llu ms, shown-frame age %llu ms",
+                        stageName(stalledAt), static_cast<unsigned long long>(now - lastVideoRtpProgressMs),
+                        static_cast<unsigned long long>(auAge), static_cast<unsigned long long>(decodeAge),
+                        static_cast<unsigned long long>(shownAge));
+            }
+        }
+        if (!iceRecovering && (stalledAt == PipelineStall::AccessUnit || stalledAt == PipelineStall::Decoder))
+            requestKeyframeIfWanted();
+        if (!iceRecovering && stalledAt != PipelineStall::None && now - pipelineStallSinceMs >= kStageRecoverMs &&
+            !reconnecting.exchange(true)) {
+            XC_LOGW("media watchdog: %s remained stalled for %llu ms; reconnecting",
+                    stageName(stalledAt), static_cast<unsigned long long>(now - pipelineStallSinceMs));
+        }
+        if (stalledAt == PipelineStall::None) pipelineStallSinceMs = 0;
+
+        if (!iceRecovering && silentTicks >= 1 && platform::nowMs() - lastSilenceKeyframeMs >= 1000) {
             keyframeWanted = true;
-            lastSilenceKeyframeMs = now;
+            lastSilenceKeyframeMs = platform::nowMs();
             requestKeyframeIfWanted();
         }
-        // During launch the server may spend several seconds provisioning the
-        // title before its first video packet. Do not reconnect that healthy
-        // session prematurely; once video has started, recover quickly again.
-        // Once a stream has shown video, a silent picture with audio still
-        // arriving is no longer a normal launch pause. Recover after 6 s
-        // instead of leaving the user stuck for 15 s; the keyframe requests
-        // above still give a healthy session a chance to recover first.
-        uint64_t videoSilentMs = videoFrames == 0 || lastVideoPacketMs == 0
-                                     ? 0
-                                     : now - lastVideoPacketMs.load();
-        uint64_t limitMs = videoFrames == 0 ? 10000 : (audioAlive ? 6000 : 3000);
-        if (videoSilentMs >= limitMs && !reconnecting.exchange(true))
-            XC_LOGW("no video for %llu ms%s: reconnecting",
-                    static_cast<unsigned long long>(videoSilentMs),
-                    audioAlive ? " (sound still coming)" : "");
+        // Keep the established packet-silence grace period; the new watchdog
+        // acts only when packet, decode, or presentation stages disagree.
+        // Audio can continue while the game's video track is wedged. Fifteen
+        // seconds leaves the user staring at a frozen frame; allow a short
+        // jitter/network pause, then recover the stream instead of waiting for
+        // the much longer audio-only grace period.
+        int limit = audioAlive ? 6 : (videoFrames == 0 ? 10 : 3);
+        if (!iceRecovering && silentTicks >= limit && !reconnecting.exchange(true))
+            XC_LOGW("no video for %d s%s: reconnecting", silentTicks, audioAlive ? " (sound still coming)" : "");
     }
 
     void stop() {
         end("stopped");
+        // Each wait is logged: if the app ever hangs while leaving a game, the
+        // last line of the log names the thread it was waiting for.
+        XC_LOGI("stream stop: closing the session");
         if (auto s = current()) s->close();
+        XC_LOGI("stream stop: waiting for the input thread");
         if (inputThread.joinable()) inputThread.join();
+        XC_LOGI("stream stop: waiting for the video thread");
         if (videoThread.joinable()) videoThread.join();
+        XC_LOGI("stream stop: waiting for the audio thread");
         if (audioThread.joinable()) audioThread.join();
+        XC_LOGI("stream stop: waiting for the snapshot and screen threads");
         if (snapshotThread.joinable()) snapshotThread.join();
         if (screenThread.joinable()) screenThread.join();
+        XC_LOGI("stream stop: threads done");
         std::shared_ptr<stream::StreamSession> last;
         {
             std::lock_guard<std::mutex> lock(sessionMutex);
@@ -1418,7 +1584,7 @@ void StreamPlayer::sendInput(const input::ControllerState& p, int index) {
 }
 
 void StreamPlayer::sendKbm(const input::KbmInput& in) {
-    if (!impl_->running) return;
+    if (!impl_->running || (in.keys.empty() && !in.moved)) return;
     {
         std::lock_guard<std::mutex> lock(impl_->inputMutex);
         if (!in.keys.empty()) {
@@ -1466,6 +1632,13 @@ bool StreamPlayer::takeTextInput(stream::TextInputRequest& out) {
         impl_->textRequests.pop_front();
         if (!impl_->textWithdrawn.count(out.id)) return true;
     }
+    return false;
+}
+
+bool StreamPlayer::hasPendingTextInput() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    for (const auto& request : impl_->textRequests)
+        if (!impl_->textWithdrawn.count(request.id)) return true;
     return false;
 }
 
@@ -1525,6 +1698,7 @@ StreamPlayer::Stats StreamPlayer::stats() const {
     Stats st;
     st.videoFrames = impl_->videoFrames;
     st.decodedFrames = impl_->decodedFrames;
+    st.shownFrames = impl_->shownFrames;
     st.droppedFrames = impl_->droppedFrames;
     st.audioPackets = impl_->audioPackets;
     st.decodeFailures = impl_->decodeFailures;

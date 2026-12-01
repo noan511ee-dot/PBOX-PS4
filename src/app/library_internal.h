@@ -6,6 +6,7 @@
 #include "xcloud/catalog.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <map>
 #include <set>
@@ -16,6 +17,24 @@
 namespace xc::app {
 
 constexpr int kCacheVersion = 3;
+constexpr char kRocketLeagueProductId[] = "C125W9BG2K0V";
+constexpr char kRocketLeagueXboxTitleId[] = "558797228";
+constexpr char kRocketLeagueXboxTitleIdAlias[] = "2140933132";
+
+inline std::string normalizeXboxTitleId(std::string id) {
+    std::transform(id.begin(), id.end(), id.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+    });
+    return id;
+}
+
+inline void ensureRocketLeagueListed(std::vector<std::string>& productIds, size_t limit) {
+    auto it = std::find(productIds.begin(), productIds.end(), kRocketLeagueProductId);
+    if (it != productIds.end() && (limit == 0 || static_cast<size_t>(it - productIds.begin()) < limit)) return;
+    if (it != productIds.end()) productIds.erase(it);
+    if (limit > 0 && productIds.size() >= limit) productIds.resize(limit - 1);
+    productIds.emplace_back(kRocketLeagueProductId);
+}
 
 struct ListSpec {
     const char* sigl;
@@ -56,6 +75,8 @@ struct KnownCloudGame {
     const char* ratingSystem;
     const char* ratingDescriptors;
     bool isFree;
+    // Some service entries may carry the entitled cloud title ID without a store product ID.
+    bool includeOwnedProduct = false;
 };
 
 inline const KnownCloudGame kKnownCloudGames[] = {
@@ -165,10 +186,16 @@ inline const KnownCloudGame kKnownCloudGames[] = {
     {"BT5P2X999VH2", "FORTNITE", "267695549", "Fortnite", "Epic Games Inc.",
      "https://store-images.s-microsoft.com/image/apps.20392.70702278257994163.6d75301b-59c3-4a73-b70c-5901ae9cbb44.24e2eab9-1b75-4157-ba8b-006f4624d839",
      "https://store-images.s-microsoft.com/image/apps.17283.70702278257994163.6d75301b-59c3-4a73-b70c-5901ae9cbb44.bd4108fb-c5af-4a9a-90c5-9a25a46d76a1",
-     "https://store-images.s-microsoft.com/image/apps.9161.70702278257994163.6d75301b-59c3-4a73-b70c-5901ae9cbb44.315efab2-af78-4d3e-b99d-e89298f83ad9",
+     "https://store-images.s-microsoft.com/image/apps.9161.70702278257994163.6d75301b-59c3-4a73-b70c-5901ae9cbb44.315efab2-af78-4d7d-8581-edc82aebe238",
      "Shooter",
      "Everything you love, all in Fortnite.",
      "16", "ClassInd", "Violência, Compras no Jogo", true},
+    {"9P3H4968GRSM", "GRANDTHEFTAUTOVI", nullptr, "Grand Theft Auto VI", "Rockstar Games",
+     nullptr, nullptr, nullptr, "Action & Adventure",
+     "Grand Theft Auto VI is a single-player action-adventure game.", "18", "ESRB", nullptr, false, true},
+    {"9NNZSNHLR63L", "GRANDTHEFTAUTOVI", nullptr, "Grand Theft Auto VI: Ultimate Edition", "Rockstar Games",
+     nullptr, nullptr, nullptr, "Action & Adventure",
+     "Grand Theft Auto VI is a single-player action-adventure game.", "18", "ESRB", nullptr, false, true},
 };
 
 inline void seedKnownGames(std::map<std::string, std::string>& cloudTitleOf,
@@ -185,7 +212,10 @@ inline void seedKnownGames(std::map<std::string, std::string>& cloudTitleOf,
                          std::string_view(g.productId) == "9N201KQXS5BM" ||
                          std::string_view(g.productId) == "9NNFG8BQRCXL");
         if (isCodHub) {
-            gamePass.insert(g.productId);
+            // A free-to-play title such as Warzone is part of the cloud
+            // gallery, not Game Pass membership. Keep the two catalog sets
+            // distinct so it cannot be shown as subscription-locked.
+            if (!g.isFree) gamePass.insert(g.productId);
             if (std::find(allGames.begin(), allGames.end(), g.productId) == allGames.end()) {
                 allGames.push_back(g.productId);
             }

@@ -2,10 +2,12 @@
 // Copyright (C) 2026 RafaelNGP
 #include "app/worker_internal.h"
 
+#include "app/launch_title_internal.h"
 #include "app/autoplay.h"
 #include "app/crash_guard.h"
 #include "app/shell.h"
 #include "app/stream_player.h"
+#include "app/stream_metrics.h"
 #include "display/display.h"
 #include "input/controller.h"
 #include "media/audio_out.h"
@@ -24,12 +26,48 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 #include <iterator>
+#include <map>
+#include <mutex>
+#include <string>
 #include <vector>
 
 namespace xc::app {
 
 namespace {
+
+struct RegionRttSample {
+    int ms = 0;
+    uint64_t measuredAtMs = 0;
+};
+
+std::mutex g_sessionRegionRttMutex;
+std::map<std::string, RegionRttSample> g_sessionRegionRtt;
+constexpr uint64_t kRegionRttSampleMaxAgeMs = 30u * 60u * 1000u;
+
+void rememberSessionRegionRtt(const std::string& region, int ms, uint64_t now) {
+    if (region.empty() || ms <= 0) return;
+    std::lock_guard<std::mutex> lock(g_sessionRegionRttMutex);
+    g_sessionRegionRtt[region] = {ms, now};
+}
+
+std::string lowestRecentSessionRegion(const std::string& defaultRegion, const std::vector<std::string>& available,
+                                      uint64_t now) {
+    std::map<std::string, int> measured;
+    {
+        std::lock_guard<std::mutex> lock(g_sessionRegionRttMutex);
+        for (const auto& name : available) {
+            const auto it = g_sessionRegionRtt.find(name);
+            if (it != g_sessionRegionRtt.end() && it->second.ms > 0 && now >= it->second.measuredAtMs &&
+                now - it->second.measuredAtMs <= kRegionRttSampleMaxAgeMs)
+                measured.emplace(name, it->second.ms);
+        }
+    }
+    // A comparison needs an actual reading for the service default and at
+    // least one alternative; estimated network-test values are never used.
+    return xcloud::lowestMeasuredRegion(defaultRegion, available, measured, 8);
+}
 
 std::string formatWait(int seconds) {
     if (seconds < 0) return "...";
@@ -116,12 +154,15 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
         } else {
             preferHw = false;
         }
+        if (g_settings.performanceMode != 0) preferHw = true;
         player.setPreferHwDecode(preferHw);
         XC_LOGI("stream: video decoder %s", preferHw ? "hardware preferred" : "software (CPU)");
         player.setMicGain(g_settings.micGainFactor());
         player.setMicEnabled(g_settings.micEnabled);
         player.setLegacyTuning(g_autoplay.legacy);
         int cap = g_autoplay.bitrateMbps > 0 ? g_autoplay.bitrateMbps : g_settings.maxBitrateMbps;
+        if (g_autoplay.bitrateMbps <= 0 && g_settings.performanceMode == 1) cap = cap > 0 ? std::min(cap, 8) : 8;
+        if (g_autoplay.bitrateMbps <= 0 && g_settings.performanceMode == 2) cap = cap > 0 ? std::min(cap, 13) : 13;
         player.setMaxBitrate(cap);
         media::audioSetVolume(g_settings.gameVolume / 100.0f);
         XC_LOGI("stream: bitrate cap %s, game volume %d%%",
@@ -133,7 +174,10 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
         media::setAudioHapticsLevel(hapticLvl);
     }
     std::string err;
-    if (!player.start(err)) return "ERROR: " + ui::trf(ui::Str::StreamFailed, err);
+    if (!player.start(err)) {
+        player.stop();  // wakes and joins any media thread that started before the failure
+        return "ERROR: " + ui::trf(ui::Str::StreamFailed, err);
+    }
     {
         std::lock_guard<std::mutex> lock(g_playerMutex);
         g_player = &player;
@@ -201,7 +245,7 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
     // a second is bad when the jitter buffer dropped a frame (lost for good),
     // no video arrived at all, or the round trip went far above the best seen.
     // Not the frame rate: games send fewer frames in some scenes.
-    uint64_t degradedUntil = 0, lastTickAt = 0;
+    uint64_t degradedUntil = 0, lastTickAt = 0, degradedStreakSeconds = 0;
     bool degradedLogged = false;
     bool autoResolutionReduced = false;
     uint64_t lastAutoResolutionChangeMs = 0;
@@ -357,13 +401,14 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
             beat("player.stats (counters, round trip)");
             auto st = player.stats();
             beat("the stats line");
-            XC_LOGI("stream: %llu frames, %llu decoded, %llu skipped, %llu failed, %llu resets, %llu kf req, "
+            XC_LOGI("stream: %llu access units, %llu decoded, %llu shown, %llu skipped, %llu failed, %llu resets, %llu kf req, "
                     "%llu queued, %llu audio; rtp %llu pkts, %llu lost, %llu recovered, %llu nacks, "
                     "%llu frames dropped; %llu kbps (remb %llu); %llu rumble; decode %.1f/%.1f ms (%s), draw %.1f/%.1f ms, %llu late; "
                     "rtt %d ms; %dx%d; on screen %.1f/%.1f ms after arrival; qp %.1f; packets %llu ms apart at most, "
                     "%llu frames at once, a frame %llu ms late; first packet to screen %.1f/%.1f ms",
                     static_cast<unsigned long long>(st.videoFrames), static_cast<unsigned long long>(st.decodedFrames),
-                    static_cast<unsigned long long>(st.droppedFrames), static_cast<unsigned long long>(st.decodeFailures),
+                    static_cast<unsigned long long>(st.shownFrames), static_cast<unsigned long long>(st.droppedFrames),
+                    static_cast<unsigned long long>(st.decodeFailures),
                     static_cast<unsigned long long>(st.queueResets), static_cast<unsigned long long>(st.keyframeRequests),
                     static_cast<unsigned long long>(st.queued), static_cast<unsigned long long>(st.audioPackets),
                     static_cast<unsigned long long>(st.rtpPackets), static_cast<unsigned long long>(st.rtpLost),
@@ -414,14 +459,14 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
                 ui::StreamInfo info;
                 info.region = ui::prettyRegion(gssv.region().name);
                 info.rttMs = st.rttMs;
-                info.fps = dt > 0.05
-                               ? std::max(0.0, static_cast<double>(st.decodedFrames - last.decodedFrames -
-                                                                   (st.droppedFrames - last.droppedFrames)) /
-                                                   dt)
-                               : 60.0;
+                info.fps = shownFps(st.shownFrames, last.shownFrames, dt);
                 info.mbps = st.rtpKbps / 1000.0;
-                uint64_t lost = st.rtpLost - last.rtpLost, got = st.rtpPackets - last.rtpPackets;
-                info.lossPct = got + lost ? 100.0 * lost / (got + lost) : 0;
+                // RTP receiver counters restart when the stream reconnects;
+                // avoid unsigned underflow producing a false 100%+ loss spike.
+                uint64_t lost = counterDelta(st.rtpLost, last.rtpLost);
+                uint64_t got = counterDelta(st.rtpPackets, last.rtpPackets);
+                uint64_t recovered = counterDelta(st.rtpRecovered, last.rtpRecovered);
+                info.lossPct = packetLossPercent(got, lost, recovered);
                 info.decodeMs = st.decodeAvgUs / 1000.0;
                 info.isHwDecode = st.isHwDecode;
                 info.onScreenMs = st.displayAvgUs / 1000.0;
@@ -429,7 +474,15 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
                 info.height = st.height;
                 info.qp = st.qpAvg;
                 if (last.decodedFrames > 0) {  // once the picture is running
-                    uint64_t dropped = st.rtpDroppedFrames - last.rtpDroppedFrames;
+                    // A reconnect creates a new receiver and resets its counters.
+                    // Treat a lower counter as a new baseline; unsigned subtraction
+                    // would otherwise turn it into an enormous false drop burst.
+                    uint64_t dropped = st.rtpDroppedFrames >= last.rtpDroppedFrames
+                                           ? st.rtpDroppedFrames - last.rtpDroppedFrames
+                                           : 0;
+                    uint64_t localDropped = counterDelta(st.droppedFrames, last.droppedFrames);
+                    uint64_t localLate = counterDelta(st.lateFrames, last.lateFrames);
+                    bool localOverload = localVideoOverloaded(localDropped, localLate, st.decodeAvgUs, st.drawAvgUs);
                     uint64_t now = platform::nowMs();
                     // No video for a second; or the loop itself held up (a
                     // reconnection blocks it) / a new session after a drop.
@@ -437,10 +490,15 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
                                    player.reconnects() != reconnectsSeen;
                     reconnectsSeen = player.reconnects();
                     bool slow = st.rttMs > 0 && bestRtt > 0 && st.rttMs > bestRtt + 60;
-                    if (dropped || stalled || slow) {
+                    if (dropped || stalled || slow || localOverload) {
+                        ++degradedStreakSeconds;
                         if (!degradedLogged)  // once per episode
-                            XC_LOGW("connection degraded: %llu frame(s) lost, %s, rtt %d ms (best %d)",
-                                    static_cast<unsigned long long>(dropped), stalled ? "no video for a second" : "video arriving",
+                            XC_LOGW("stream degraded: %llu RTP lost, %llu local dropped, %llu late, decode %.1f ms, draw %.1f ms; %s; rtt %d ms (best %d)",
+                                    static_cast<unsigned long long>(dropped),
+                                    static_cast<unsigned long long>(localDropped),
+                                    static_cast<unsigned long long>(localLate),
+                                    st.decodeAvgUs / 1000.0, st.drawAvgUs / 1000.0,
+                                    stalled ? "video stalled" : (slow ? "RTT elevated" : "video path under pressure"),
                                     st.rttMs, bestRtt);
                         degradedLogged = true;
                         degradedUntil = now + 3000;
@@ -450,15 +508,16 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
                         // accumulate old 1080 frames. This uses the existing
                         // userRequestedResolutionUpdate protocol and is rate-limited.
                         if (!autoResolutionReduced && gssv.resolution() != xcloud::Resolution::P720 &&
-                            session.badSeconds >= 3 && now - lastAutoResolutionChangeMs >= 15000) {
+                            degradedStreakSeconds >= 3 && now - lastAutoResolutionChangeMs >= 15000) {
                             player.requestResolution("720");
                             autoResolutionReduced = true;
                             lastAutoResolutionChangeMs = now;
-                            XC_LOGW("adaptive resolution: network degraded for %llu s; requested 720 tier",
-                                    static_cast<unsigned long long>(session.badSeconds));
+                            XC_LOGW("adaptive resolution: network degraded for %llu consecutive s; requested 720 tier",
+                                    static_cast<unsigned long long>(degradedStreakSeconds));
                         }
-                    } else if (now >= degradedUntil) {
-                        degradedLogged = false;
+                    } else {
+                        degradedStreakSeconds = 0;
+                        if (now >= degradedUntil) degradedLogged = false;
                     }
                     info.degraded = now < degradedUntil;
                     lastTickAt = tickNow;
@@ -530,15 +589,14 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
             g_settings.save(settingsPath());
             rtt = g_settings.regionRtt;
         }
+        rememberSessionRegionRtt(gssv.region().name, bestRtt, platform::nowMs());
         XC_LOGI("region %s: %d ms round trip", gssv.region().name.c_str(), bestRtt);
         g_ui->setRegionLatency(rtt);
     }
     auto st = player.stats();
     if (session.seconds >= 10) {
         // The session in one line: the log (and so a report) and a notification.
-        double lossPct = st.rtpPackets + st.rtpLost ? 100.0 * (st.rtpLost - std::min(st.rtpRecovered, st.rtpLost)) /
-                                                          static_cast<double>(st.rtpPackets + st.rtpLost)
-                                                    : 0;
+        double lossPct = packetLossPercent(st.rtpPackets, st.rtpLost, st.rtpRecovered);
         char details[160];
         std::snprintf(details, sizeof details, "%llu min, %dp, %.1f Mbps, %.2f%% lost, %d ms",
                       static_cast<unsigned long long>((session.seconds + 30) / 60), tallest,
@@ -568,8 +626,8 @@ std::string stream(xcloud::GssvClient& gssv, const auth::CloudTimeQuery& cloudQu
 
 }  // namespace
 
-std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game, bool& failed,
-                 const std::string& regionName) {
+static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game,
+                                   bool& failed, const std::string& regionName) {
     failed = true;
     // A home session's id is the console's: only its start in the log.
     XC_LOGI("starting %s (%s)", gssv.isHome() ? "own Xbox" : game.name.c_str(),  // not the console's name
@@ -580,16 +638,66 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
     // A login about to expire is renewed first (its region kept); if that
     // fails the start is tried all the same.
     if (!keepSignedIn(am, gssv, err)) XC_LOGW("sign-in renewal: %s", err.c_str());
+    std::string launchTitleId = game.titleId;
+    if (!gssv.isHome() && !game.productId.empty() && launchTitleId == game.productId)
+        launchTitleId.clear();  // A Store ProductId is not a cloud launch ID.
+    if (!gssv.isHome() && isUnverifiedGtaViLaunchId(game.productId, launchTitleId)) {
+        XC_LOGW("ignoring seeded GTA VI launch label; resolving only from Xbox cloud/catalog data");
+        launchTitleId.clear();
+    }
+    if (!gssv.isHome() && (launchTitleId.empty() || launchTitleId == "None") && !game.productId.empty()) {
+        std::vector<xcloud::Title> titles;
+        std::string lookupErr;
+        if (gssv.listTitles(titles, lookupErr, false)) {
+            launchTitleId = resolveCloudLaunchTitleId(titles, game.productId);
+            if (!launchTitleId.empty())
+                XC_LOGI("resolved missing cloud launch ID from Xbox title list for product %s", game.productId.c_str());
+        } else {
+            XC_LOGW("could not resolve cloud launch ID for product %s: %s", game.productId.c_str(), lookupErr.c_str());
+        }
+        // A list match must provide an actual launch ID, not repeat the local
+        // GTA VI library label that triggered this resolution attempt.
+        if (isUnverifiedGtaViLaunchId(game.productId, launchTitleId)) launchTitleId.clear();
+        // Some products expose an XCloudTitleId in the public catalog; use it
+        // only when present and never infer a GSSV ID from the game name.
+        if (launchTitleId.empty() || launchTitleId == "None") {
+            std::map<std::string, xcloud::Product> catalogProducts;
+            std::string catalogErr;
+            const std::string market = gssv.session().market.empty() ? "US" : gssv.session().market;
+            if (xcloud::fetchProducts({game.productId}, market, ui::catalogLanguage(), catalogProducts,
+                                      catalogErr, false)) {
+                launchTitleId = resolveCatalogLaunchTitleId(catalogProducts, game.productId);
+                if (!launchTitleId.empty()) {
+                    XC_LOGI("resolved missing cloud launch ID from Xbox catalog for product %s", game.productId.c_str());
+                }
+            } else {
+                XC_LOGW("Xbox catalog could not resolve cloud launch ID for product %s: %s",
+                        game.productId.c_str(), catalogErr.c_str());
+            }
+        }
+        if (isUnverifiedGtaViLaunchId(game.productId, launchTitleId)) launchTitleId.clear();
+        if (launchTitleId.empty() || launchTitleId == "None") {
+            const std::string reason = "Xbox Cloud and the Xbox catalog did not return a verified launch ID for " + game.name +
+                ". Refresh the game library and try again; if it still fails, send the app log to PBOX Technical Support.";
+            XC_LOGW("%s; the authenticated cloud title list contained %zu entries; refusing to start with an empty or seeded titleId",
+                    reason.c_str(), titles.size());
+            return "ERROR: " + ui::trf(ui::Str::StreamFailed, reason);
+        }
+    }
     err.clear();
     std::string streamLocale = ui::gameLocale();
     {
         std::lock_guard<std::mutex> lock(g_settingsMutex);
         bool hasCustom = false;
-        GameProfile prof = g_settings.profileForGame(game.productId, game.titleId, &hasCustom);
+        GameProfile prof = g_settings.profileForGame(game.productId, launchTitleId, &hasCustom);
         if (!prof.locale.empty()) streamLocale = prof.locale;
         std::string res;
         if (!g_autoplay.resolution.empty()) {
             res = g_autoplay.resolution;
+        } else if (g_settings.performanceMode == 1) {
+            res = "720p";
+        } else if (g_settings.performanceMode == 2) {
+            res = "1080p";
         } else if (hasCustom) {
             res = prof.resolution == 1 ? "720p" : prof.resolution == 2 ? "best" : "1080p";
         } else {
@@ -619,18 +727,39 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
             tier = xcloud::Resolution::P1440;
         else
             tier = xcloud::Resolution::P1080HQ;
+#if defined(XC_TARGET_PS4) || defined(__ORBIS__) || defined(__PS4__)
+        if (tier == xcloud::Resolution::P1440) {
+            XC_LOGW("resolution: PS4 decoder supports at most 1080p; capping requested 1440p tier");
+            tier = xcloud::Resolution::P1080HQ;
+        }
+#endif
         gssv.setResolution(tier);
         gssv.setPreviewFeatures(g_settings.previewFeatures);
         const xcloud::Region* region = gssv.session().defaultRegion();
         const std::string& wanted = regionName.empty() ? g_settings.region : regionName;
         for (const auto& r : gssv.session().regions)
             if (r.name == wanted) region = &r;
+        if (regionName.empty() && g_settings.region.empty() && region) {
+            std::vector<std::string> available;
+            available.reserve(gssv.session().regions.size());
+            for (const auto& r : gssv.session().regions) available.push_back(r.name);
+            const std::string better = lowestRecentSessionRegion(region->name, available, platform::nowMs());
+            if (!better.empty()) {
+                for (const auto& r : gssv.session().regions) {
+                    if (r.name == better) {
+                        region = &r;
+                        XC_LOGI("auto region: selected %s using recent measured session RTT", r.name.c_str());
+                        break;
+                    }
+                }
+            }
+        }
         if (region) gssv.setRegion(*region);
         XC_LOGI("stream settings: %s%s, region %s, locale %s", res.c_str(),
                 hasCustom ? " (per-game)" : "", region ? region->name.c_str() : "?", streamLocale.c_str());
     }
     // For a crash marker: what is being started (a console's id stays out).
-    g_stageTitle = game.titleId;
+    g_stageTitle = launchTitleId;
     g_stageGameName = game.name;
     g_stageProduct = game.productId;
     g_stageXboxTitleId = game.xboxTitleId;
@@ -641,37 +770,29 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
             if (g_stageGameName.empty()) g_stageGameName = m->titleName;
         }
     }
-    crash::setStage(gssv.isHome() ? "starting own Xbox" : ("starting " + game.titleId).c_str());
+    crash::setStage(gssv.isHome() ? "starting own Xbox" : ("starting " + launchTitleId).c_str());
     if (std::string res = platform::diagnostics(); !res.empty()) XC_LOGI("resources before the stream: %s", res.c_str());
     int status = 0;
-    bool started = gssv.startSession(game.titleId, streamLocale, err, &status);
+    bool started = gssv.startSession(launchTitleId, streamLocale, err, &status);
     if (!started && status == 401 && !g_cancel) {
         // The token refused before its time: renewed once, asked again.
         XC_LOGW("%s; renewing the sign-in and asking again", err.c_str());
         std::string renewErr;
-        if (keepSignedIn(am, gssv, renewErr, true)) started = gssv.startSession(game.titleId, streamLocale, err, &status);
+        if (keepSignedIn(am, gssv, renewErr, true)) started = gssv.startSession(launchTitleId, streamLocale, err, &status);
         else XC_LOGW("sign-in renewal: %s", renewErr.c_str());
     }
     if (!started) {
         if (err.find("0x87DD043A") != std::string::npos || err.find("MonthlyLimitExceeded") != std::string::npos) {
             return std::string(ui::tr(ui::Str::MonthlyLimitExceeded));
         }
+        if (err.find("DeviceTypeNotAllowed") != std::string::npos) {
+            return std::string(ui::tr(ui::Str::DeviceTypeNotAllowed));
+        }
         return err;
     }
-    if (game.heroUrl.empty() && !game.productId.empty()) {
-        // Picked before the background hydration reached it: fetch the hero
-        // art for the loading screen while the session queues.
-        std::map<std::string, xcloud::Product> full;
-        std::string e;
-        if (xcloud::fetchProducts({game.productId}, gssv.session().market.empty() ? "US" : gssv.session().market,
-                                  ui::catalogLanguage(), full, e, true) &&
-            full.count(game.productId)) {
-            ui::GameTile withArt = game;
-            withArt.heroUrl = full[game.productId].heroUrl;
-            XC_LOGI("launch art: %s", withArt.heroUrl.empty() ? "(none)" : withArt.heroUrl.c_str());
-            g_ui->showLaunching(withArt, ui::tr(ui::Str::Connecting));
-        }
-    }
+    // Do not make launch progress wait on an optional hero-art HTTP request.
+    // Library hydration can populate artwork before the next launch; the live
+    // session status is more useful here than a late image on the loading UI.
     bool connected = false;
     bool wasInQueue = false;
     std::string result = "timed out waiting for the session";
@@ -690,9 +811,12 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
             break;
         }
         xcloud::SessionStatus st;
-        if (!gssv.sessionState(st, err)) {
-            // A network hiccup (a TLS timeout) is asked again; three in a row end it.
-            if (++pollErrors < 3) {
+        int stateStatus = 0;
+        if (!gssv.sessionState(st, err, &stateStatus)) {
+            // Short transient service/network failures are retried. An HTTP
+            // refusal (e.g. expired session/token) is not prolonged by polling.
+            const bool transient = stateStatus == 0 || stateStatus == 408 || stateStatus == 429 || stateStatus >= 500;
+            if (transient && ++pollErrors < 5) {
                 XC_LOGW("%s (asking again)", err.c_str());
                 platform::sleepMs(1000);
                 continue;
@@ -708,7 +832,7 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
             if (!queueStartedAt) queueStartedAt = now;
             int elapsedSec = static_cast<int>((now - queueStartedAt) / 1000);
             if (!queueAskedAt || now - queueAskedAt >= 15000) {
-                int s = gssv.titleWaitSeconds(game.titleId);
+                int s = gssv.titleWaitSeconds(launchTitleId);
                 XC_LOGI("queue: estimated %d s (elapsed %d s)", s, elapsedSec);
                 if (s >= 0 || queueSeconds < 0) queueSeconds = s;
                 queueAskedAt = now;
@@ -763,6 +887,39 @@ std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::Game
     }
     gssv.stopSession();
     return result;
+}
+
+std::string play(auth::AuthManager& am, xcloud::GssvClient& gssv, const ui::GameTile& game, bool& failed,
+                 const std::string& regionName) {
+    // Microsoft serves free-to-play cloud titles from a separate GSSV
+    // offering. The normal xgpuweb title list does not reliably contain them,
+    // which caused Rocket League to fail before session provisioning.
+    if (!game.homeConsole && game.freeInStore && !gssv.isHome()) {
+        std::string err;
+        if (!keepSignedIn(am, gssv, err)) {
+            failed = true;
+            return "ERROR: Could not refresh Xbox sign-in before free-to-play launch: " + err;
+        }
+        xcloud::GssvClient f2p("xgpuwebf2p");
+        f2p.setLoginCountry(gssv.loginCountry());
+        f2p.setResolution(gssv.resolution());
+        f2p.setPreviewFeatures(gssv.previewFeatures());
+        if (!am.loginOffering(f2p, err)) {
+            if (f2p.loginStatus() == 403 && !gssv.isHome()) {
+                XC_LOGW("xCloud denied the free-to-play offering (403); trying the standard offering, which still requires Xbox entitlement");
+                const std::string freeError = err;
+                std::string fallback = playUsingClient(am, gssv, game, failed, regionName);
+                if (!failed) return fallback;
+                return fallback + "\nFree-to-play offering was also denied: " + freeError;
+            }
+            failed = true;
+            XC_LOGW("free-to-play xCloud offering sign-in failed: %s", err.c_str());
+            return "ERROR: Could not sign in to the Xbox free-to-play cloud service: " + err;
+        }
+        XC_LOGI("using xCloud free-to-play offering for %s", game.name.c_str());
+        return playUsingClient(am, f2p, game, failed, regionName);
+    }
+    return playUsingClient(am, gssv, game, failed, regionName);
 }
 
 }  // namespace xc::app

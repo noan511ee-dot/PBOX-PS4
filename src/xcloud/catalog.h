@@ -53,7 +53,8 @@ constexpr uint8_t kPlanNone = 0, kPlanEssential = 1, kPlanPremium = 2, kPlanUlti
 constexpr const char* kKeptLanguages[] = {"en", "pt", "es", "fr", "de", "it"};
 
 // The lowest plan in a product's PassMetadataByPassProductId JSON object
-// (Essential CFQ7TTC0K5DJ, Premium CFQ7TTC0P85B, else Ultimate).
+// (Essential CFQ7TTC0K5DJ, Premium CFQ7TTC0P85B, Ultimate CFQ7TTC0KHS0;
+// missing, malformed, or unrecognized metadata is kPlanNone, not an inferred tier).
 uint8_t productPlanFromJson(const std::string& passMetadataJson);
 // The tier 1..3 of an account's subscription ("Essential", "Premium",
 // "Ultimate"); 0 when none or not one of the cloud plans ("PC", "").
@@ -68,7 +69,11 @@ namespace sigl {
 constexpr const char* kRecentlyAdded = "06323672-b8c8-43cc-b0de-32d5a9834749";
 constexpr const char* kMostPopular = "6a589fa0-d493-472b-8e20-3813699d7056";
 constexpr const char* kLeavingSoon = "31ff2361-2772-4622-849b-f4f1abb4ad1b";
+// Legacy v2 All Games is the Game Pass membership feed used for plan gating.
 constexpr const char* kAllGames = "af206485-e87d-4624-9007-cb7f6d0cc42e";
+// Current xbox.com/play gallery feeds require the Cloud:XGPUWEB v3 context.
+constexpr const char* kCloudAllGames = "1bf84c2b-0643-4591-893f-d9edb703f692";
+constexpr const char* kStreamYourOwn = "e78d9a61-5ef4-43af-b400-edba1250b18e";
 // "Stream free-to-play games": no Game Pass needed, but each must be on the
 // account (a free "Get" in the store) before it starts.
 constexpr const char* kFreeToPlay = "d8f4afcd-882a-49e3-86b3-f61fa0172b75";

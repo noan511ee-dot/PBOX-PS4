@@ -1219,12 +1219,8 @@ void notify(const std::string& text) { notify(text, text); }
 void notify(const std::string& text, const std::string& forLog) {
     XC_LOGI("NOTIFY: %s", forLog.c_str());
     if (toastsEnabled() && forLog != "signed in (notification)") toasts().push(text, nowMs());
-    struct NotificationRequest {
-        uint8_t reserved[45];
-        char message[3075];
-    } req{};
-    std::snprintf(req.message, sizeof req.message, "%s", text.c_str());
-    sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
+    // No system (Sony) popup: it draws over the game, and the project this app comes
+    // from removed it. The in-app toast above is the notice.
 }
 
 void setNoThreadPinning(bool) {}

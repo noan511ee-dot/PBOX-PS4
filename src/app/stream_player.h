@@ -41,6 +41,8 @@ public:
     // = cancelled); textInputWithdrawn() turns true when the game gave up
     // waiting, and the answer is then dropped.
     bool takeTextInput(stream::TextInputRequest& out);
+    // Whether an unwithdrawn game text request is waiting to be handled.
+    bool hasPendingTextInput() const;
     bool textInputWithdrawn(const std::string& id);
     void answerTextInput(const std::string& id, bool accepted, const std::string& text);
     // A new key frame (a clean picture), as after packet loss.
@@ -81,7 +83,7 @@ public:
     float micLevel() const;
 
     struct Stats {
-        uint64_t videoFrames = 0, decodedFrames = 0, droppedFrames = 0, audioPackets = 0;
+        uint64_t videoFrames = 0, decodedFrames = 0, shownFrames = 0, droppedFrames = 0, audioPackets = 0;
         uint64_t decodeFailures = 0, queueResets = 0, keyframeRequests = 0, queued = 0;
         // RTP: packets lost, recovered by NACK, frames the jitter buffer dropped.
         uint64_t rtpPackets = 0, rtpLost = 0, rtpRecovered = 0, rtpNacks = 0, rtpDroppedFrames = 0;

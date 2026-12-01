@@ -44,7 +44,7 @@ enum StatsIndicator : uint32_t {
 // Close: the menu went away (Circle, OPTIONS, or the Xbox button): a fresh key frame is asked for.
 enum class MenuAction {
     None, Close, Leave, Resolution, Stats, Sharpness, Deband, Upscaler, XboxButton,
-    ProfileToggle, Triggers, Deadzone, ConfirmButton, MicToggle, Gyro, PadSpeakerVolume,
+    Keyboard, ProfileToggle, Triggers, Deadzone, ConfirmButton, MicToggle, Gyro, PadSpeakerVolume,
     TouchpadShortcuts, Player
 };
 
@@ -131,6 +131,8 @@ public:
 private:
     enum Item {
         XboxButton,
+        KeyboardItem,
+        Leave,
         PlayerItem,
         Profile,
         Stats,
@@ -145,7 +147,6 @@ private:
         GyroLevelItem,
         PadSpeakerVolumeItem,
         TouchpadShortcutsItem,
-        Leave,
         ItemCount
     };
 

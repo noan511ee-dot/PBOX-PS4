@@ -15,7 +15,9 @@
 #include "ui/app_ui.h"
 #include "ui/stream_menu.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace xc::app {
 
@@ -60,6 +62,10 @@ private:
     // The mouse held by the window (input::kbmSetCaptured) while it should
     // be: a game has the keyboard and mouse, its menu closed, the window focused.
     void setMouseCaptured_(bool captured);
+    bool manualKeyboardBusy_() const;
+    void openManualKeyboard_(StreamPlayer* player);
+    void pollManualKeyboard_(StreamPlayer* player);
+    void pumpManualKeyboard_(StreamPlayer* player);
 
     const ui::Fonts& fonts_;
     ui::StreamMenu menu_;
@@ -107,6 +113,10 @@ private:
     input::TouchpadMouse touchMouse_;
     input::ControllerState kbPad_;  // the keyboard as a controller, this pass
     std::vector<uint8_t> keysInGame_;  // keys the game was told are down
+    bool manualKeyboardOpen_ = false;
+    std::vector<std::vector<input::KeyEvent>> manualKeyStrokes_;
+    size_t manualKeyStrokeIndex_ = 0;
+    uint64_t manualKeyNextAtMs_ = 0;
     bool wasStreaming_ = false;
     uint64_t lastMenuRedrawMs_ = 0;
     uint64_t toastsShown_ = 0;    // platform::toasts()'s version in the overlay

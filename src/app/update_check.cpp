@@ -47,7 +47,7 @@ bool findLatestRelease(Release& out, std::string& err, const std::string& feedUr
     net::Request req;
     req.url = feedUrl.empty() ? kLatestRelease : feedUrl;
     req.headers = {{"Accept", "application/vnd.github+json"}, {"User-Agent", "PSBox-Cloud-Gaming"}};
-    req.timeoutMs = 10000;
+    req.timeoutMs = 5000;
     auto r = net::perform(req);
     if (!r.ok()) {
         err = r.status ? "HTTP " + std::to_string(r.status) : r.error;
@@ -60,10 +60,6 @@ bool findLatestRelease(Release& out, std::string& err, const std::string& feedUr
     }
     out = {};
     out.tag = (*j)["tag_name"].str();
-    out.pageUrl = (*j)["html_url"].str();
-    if (out.pageUrl.empty()) {
-        out.pageUrl = "https://github.com/noan511ee-dot/Xbox-ps4-/releases/tag/" + out.tag;
-    }
     out.notes = (*j)["body"].str();
     const auto& assets = (*j)["assets"];
     for (size_t i = 0; i < assets.size(); ++i) {

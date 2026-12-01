@@ -32,12 +32,27 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace xc::app {
 
 void dedupeByTitle(std::vector<ui::GameTile>& tiles);
 bool isStoreBigId(const std::string& s);
+inline bool isGtaViStandardProductId(std::string_view productId) {
+    return productId == "9P3H4968GRSM" || productId == "9NL3WWNZLZZN" || productId == "9PN019G7NZXT";
+}
+inline bool isGtaViUltimateProductId(std::string_view productId) {
+    return productId == "9NNZSNHLR63L" || productId == "9PN8DW2WTFF8";
+}
+inline bool isGtaViEditionProductId(std::string_view productId) {
+    return isGtaViStandardProductId(productId) || isGtaViUltimateProductId(productId);
+}
+inline std::string_view canonicalGtaViProductId(std::string_view productId) {
+    if (isGtaViStandardProductId(productId)) return "9P3H4968GRSM";
+    if (isGtaViUltimateProductId(productId)) return "9NNZSNHLR63L";
+    return {};
+}
 
 class Library {
 public:
@@ -143,8 +158,8 @@ private:
     std::string market_, language_;
     std::vector<RowIds> layout_;
     std::map<std::string, xcloud::Product> products_;
-    std::vector<std::string> allGames_;  // the Game Pass catalog, in its order
-    std::set<std::string> gamePass_;     // ... as a set
+    std::vector<std::string> allGames_;  // the full Cloud gallery, in its order
+    std::set<std::string> gamePass_;     // legacy v2 membership feed, for plan gating
     std::vector<std::string> popular_;   // "Most popular on cloud", all of it (Game Pass or not)
     std::vector<std::string> recent_;    // recently played product ids, newest first
     // The account (loadOwned() or the cache).
@@ -153,7 +168,7 @@ private:
     bool ownershipFresh_ = false;            // the account's list of this start (not the cache's) is in
     std::set<std::string> knownGamePass_;    // the Game Pass catalog at the last start (cache)
     std::set<std::string> knownProducts_;    // all products known at the last start (cache)
-    std::set<std::string> ownedTitles_, ownedProducts_;
+    std::set<std::string> ownedTitles_, ownedProducts_, ownedXboxTitles_;
     std::set<std::string> acquiredTitles_, acquiredProducts_;
     std::map<std::string, uint64_t> playtime_;
     std::vector<Item> owned_;        // outside Game Pass
