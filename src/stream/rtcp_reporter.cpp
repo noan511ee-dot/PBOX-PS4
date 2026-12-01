@@ -13,6 +13,16 @@ namespace {
 
 constexpr uint64_t kReportIntervalUs = 500000;
 constexpr uint32_t kMinBitrate = 6000000;
+// Loss is only treated as a congestion signal when the interval saw enough
+// packets for the fraction to mean something: on a near-static picture an
+// interval can hold a handful of packets, and one lost packet out of three
+// reads as 33% and would needlessly cut the bitrate (blur, macroblocking).
+constexpr uint32_t kMinLossSample = 24;
+// A loss fraction (of 256) at or above which the cut happens immediately:
+// ~25%. Between the usual 10% threshold and this, the loss must repeat in
+// two consecutive reports, so a single cellular handoff burst that NACK has
+// already repaired doesn't drag the whole stream down for several seconds.
+constexpr uint8_t kSevereLossFraction = 64;
 
 uint64_t nowUs() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -144,12 +154,18 @@ void RtcpReporter::report(uint64_t now, const rtc::message_callback& send) {
         // Like a receive-side estimator, much simplified: back off below
         // what arrives when the network drops packets, otherwise climb back
         // to the ceiling.
-        double loss = fraction / 256.0;
+        const bool meaningful = expectedInterval >= kMinLossSample;
+        double loss = meaningful ? fraction / 256.0 : 0.0;
         uint32_t est = estimate_;
-        if (loss > 0.10)
+        const bool lossy = loss > 0.10;
+        // Cut at once on severe loss; on moderate loss only when the previous
+        // report was lossy too (a persistent condition, not one burst).
+        if (lossy && (fraction >= kSevereLossFraction || lossyStreak_ >= 1))
             est = std::max<uint32_t>(kMinBitrate, static_cast<uint32_t>(rate * (1.0 - 0.5 * loss)));
-        else if (loss < 0.02)
+        else if (!lossy && loss < 0.02)
             est = std::min<uint32_t>(maxBitrate_, std::max<uint32_t>(est, kMinBitrate) + maxBitrate_ / 10);
+        // (a first moderately lossy report just holds the estimate)
+        lossyStreak_ = lossy ? std::min(lossyStreak_ + 1, 8u) : 0u;
         // The high-loss branch's safety floor must not override the user's
         // configured ceiling (for example, a 5 Mbps cap below kMinBitrate).
         est = std::min(est, maxBitrate_);

@@ -158,9 +158,14 @@ struct StreamSession::Impl {
     // so nothing else here would otherwise notice until a much later
     // keepalive failure or the ICE grace period above. Re-nagged every
     // kKeyframeNagIntervalMs for as long as the condition holds.
-    static constexpr uint64_t kInitialKeyframeNagMs = 1200;
-    static constexpr uint64_t kVideoStallMs = 2500;
+    static constexpr uint64_t kInitialKeyframeNagMs = 1000;
+    static constexpr uint64_t kVideoStallMs = 1500;
     static constexpr uint64_t kKeyframeNagIntervalMs = 1000;
+    // After this many nags in a row without a picture the interval doubles:
+    // every IDR is a large burst, and piling them onto a link that is
+    // already struggling makes the congestion (and the next stall) worse.
+    static constexpr unsigned kNagsBeforeBackoff = 3;
+    static constexpr uint64_t kKeyframeNagBackoffMs = 2000;
     std::atomic<uint32_t> padsAttached{0};
     GamepadFrame lastPad[4];
     uint64_t lastPadMs[4] = {};
@@ -176,6 +181,7 @@ struct StreamSession::Impl {
     std::atomic<uint64_t> openedAtMs{0};
     uint64_t nextInitialNagMs = 0;
     uint64_t nextStallNagMs = 0;
+    unsigned initialNags = 0, stallNags = 0;  // tick()-thread only
     bool loggedFirstView = false;
     bool loggedFirstMenu = false;
 
@@ -838,12 +844,16 @@ struct StreamSession::Impl {
             if (now < due) return;
             XC_LOGW("no video %llu ms after connecting; asking for a key frame again",
                     static_cast<unsigned long long>(now - openedAt));
-            nextInitialNagMs = now + kKeyframeNagIntervalMs;
+            nextInitialNagMs = now + (++initialNags >= kNagsBeforeBackoff ? kKeyframeNagBackoffMs : kKeyframeNagIntervalMs);
         } else {
             uint64_t since = now - lastVideoMs.load();
-            if (since <= kVideoStallMs || now < nextStallNagMs) return;
+            if (since <= kVideoStallMs) {
+                stallNags = 0;  // the picture is flowing: the next stall starts fresh
+                return;
+            }
+            if (now < nextStallNagMs) return;
             XC_LOGW("video stalled for %llu ms; forcing a key-frame resync", static_cast<unsigned long long>(since));
-            nextStallNagMs = now + kKeyframeNagIntervalMs;
+            nextStallNagMs = now + (++stallNags >= kNagsBeforeBackoff ? kKeyframeNagBackoffMs : kKeyframeNagIntervalMs);
         }
         requestKeyframe();
         if (videoReceiverRaw) videoReceiverRaw->requestResync();
