@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 RafaelNGP
-# libavcodec/libswresample/libavutil (H.264 + Opus decoders) from deps/ffmpeg, built by
+# libavcodec/libswresample/libavutil (H.264 + Opus + AAC decoders) from deps/ffmpeg, built by
 # tools/build-ffmpeg.sh into <build>/ffmpeg; run here when missing.
 
 set(XC_FFMPEG_DIR "${CMAKE_BINARY_DIR}/ffmpeg")
-if(NOT EXISTS "${XC_FFMPEG_DIR}/lib/libswresample.a")
+if(NOT EXISTS "${XC_FFMPEG_DIR}/lib/libswresample.a" OR
+   NOT EXISTS "${XC_FFMPEG_DIR}/xcloud-ffmpeg-features")
     if(XCLOUD_PS5)
         set(_target ps5)
     elseif(XC_TARGET_PS4)

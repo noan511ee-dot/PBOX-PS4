@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 RafaelNGP
-# Builds the slice of FFmpeg the client needs (H.264 + Opus decoders,
+# Builds the slice of FFmpeg the client needs (H.264 + Opus + AAC decoders,
 # libavcodec/libavutil only) as static libraries.
 #
 #   tools/build-ffmpeg.sh host <build-dir>   -> <build-dir>/ffmpeg/{include,lib}
@@ -27,7 +27,7 @@ common=(
     --disable-programs --disable-doc --disable-network --disable-autodetect
     --disable-everything --disable-avdevice --disable-avformat --disable-avfilter
     --disable-swscale
-    --enable-decoder=h264,opus --enable-encoder=opus --enable-parser=h264,opus
+    --enable-decoder=h264,opus,aac --enable-encoder=opus --enable-parser=h264,opus,aac
     # (the Opus decoder needs libswresample)
     --disable-debug
 )
@@ -101,4 +101,5 @@ make -j"$(nproc)" >/dev/null
 make install >/dev/null
 rm -rf "$prefix"
 cp -r "$stage" "$prefix"
+printf 'aac-adts-v1\n' > "$prefix/xcloud-ffmpeg-features"
 echo "FFmpeg installed in $prefix"

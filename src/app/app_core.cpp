@@ -38,6 +38,7 @@
 #include "net/http.h"
 #include "media/audio_out.h"
 #include "media/audio_queue.h"
+#include "media/menu_music.h"
 #include "platform/platform.h"
 #include "ui/app_ui.h"
 #include "ui/strings.h"
@@ -296,6 +297,7 @@ private:
 struct Core {
     bool quitAsked_ = false;  // desktop: "Close PBOX?" confirmed on the home screen
     explicit Core(bool withDisplay) : haveDisplay(withDisplay) {}
+    ~Core() { media::menuMusicSetEnabled(false); }
     bool frame();
     void dispatchUiAction(const ui::UiEvent& ev);
 
@@ -1615,6 +1617,7 @@ bool Core::frame() {
         }
     }
     if (intro_.active()) {
+        media::menuMusicSetEnabled(false);
         const bool anyKey = std::any_of(kbm.keys.begin(), kbm.keys.end(), [](const input::KeyEvent& k) { return k.pressed; });
         const bool held = pad.btnA || pad.btnB || pad.btnX || pad.btnY || pad.btnOptions || pad.btnTouchpad;
         // A press that began before the clip (the button that launched the app)
@@ -1626,6 +1629,11 @@ bool Core::frame() {
         prev = pad;
         return true;
     }
+
+    const ui::Screen musicScreen = g_ui->screen();
+    const bool menuMusicOn = musicScreen != ui::Screen::Launching && musicScreen != ui::Screen::Streaming &&
+                             musicScreen != ui::Screen::Updating;
+    media::menuMusicSetEnabled(menuMusicOn);
 
     // Ordinary Splash screens ignore navigation in AppUi; preserve it here
     // because the startup account chooser also uses Screen::Splash.
