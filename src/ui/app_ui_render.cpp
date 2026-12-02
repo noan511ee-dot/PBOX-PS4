@@ -148,6 +148,12 @@ void drawNavIcon(Canvas& c, int kind, float cx, float cy, Color col) {
         c.line(cx - 13.0f, cy + 13.0f, cx - 13.0f, cy + 8.0f, 2.8f, col);
         c.line(cx + 13.0f, cy + 13.0f, cx + 13.0f, cy + 8.0f, 2.8f, col);
         break;
+    case 5:  // friends: two heads and shoulders
+        c.strokeCircle(cx - 6.0f, cy - 6.0f, 5.0f, 2.5f, col);
+        c.strokeCircle(cx + 7.0f, cy - 5.0f, 4.5f, 2.5f, col);
+        c.strokeArc(cx - 6.0f, cy + 12.0f, 11.0f, 2.5f, 3.1416f, 3.1416f, col);
+        c.strokeArc(cx + 7.0f, cy + 12.0f, 9.0f, 2.5f, 3.1416f, 3.1416f, col);
+        break;
     case 6:  // recent activity: a clock
         c.strokeCircle(cx, cy, 13.0f, 2.6f, col);
         c.line(cx, cy, cx, cy - 7.0f, 2.8f, col);
@@ -531,9 +537,9 @@ void AppUi::drawTabs(Canvas& c) {
 
         // Home / Library: full-width rounded pill (#2A2D32) when active/focused.
         const char* labels[kNavCount] = {"Home", "Library", "Friends", "Recents"};
-        const int icons[kNavCount] = {0, 1, 4, 6};
+        const int icons[kNavCount] = {0, 1, 5, 6};
         const int active = searching_ ? 5 : accountManagerOpen_ ? 6 : tab_ == Tab::Consoles ? 4 : dashboardPage_;
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < 3; ++i) {
             const NavSlot slot = homeNavSlot(i, sidebarCollapsed_);
             if (slot.w <= 0 || slot.h <= 0) continue;
             const bool selected = i == active;
@@ -545,7 +551,7 @@ void AppUi::drawTabs(Canvas& c) {
                                                           selected || navFocus_ == i ? kWhite : kGray);
         }
 
-        // Switch account / Settings: same pill treatment, directly beneath Library.
+        // Switch account / Settings: same pill treatment, below the Friends row.
         if (!sidebarCollapsed_) {
             const NavSlot account = homeAccountSlot();
             const NavSlot settings = homeSettingsSlot();
