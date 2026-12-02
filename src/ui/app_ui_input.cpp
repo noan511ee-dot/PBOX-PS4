@@ -261,7 +261,9 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     // The header's six buttons: Up at the top of a tab goes to them, Left /
     // Right enters the page; Up / Down move along the vertical sidebar.
     if (navFocus_ >= 0) {
-        constexpr int expandedFocusOrder[kNavFocusCount] = {0, 1, kNavAccountFocus, kNavSettingsFocus, 2, 3};
+        // Home, Library, Switch account, Settings, Recents - Friends has no
+        // row in this sidebar layout, so it is not part of the traversal.
+        constexpr int expandedFocusOrder[kNavFocusCount] = {0, 1, kNavAccountFocus, kNavSettingsFocus, 3};
         constexpr int collapsedFocusOrder[] = {0, 1};
         const int* focusOrder = sidebarCollapsed_ ? collapsedFocusOrder : expandedFocusOrder;
         const int focusCount = sidebarCollapsed_ ? 2 : kNavFocusCount;
@@ -1009,14 +1011,6 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
         }
         if (contains(dashboardSearchRect())) {
             activateNav(5, ev);
-            return ev;
-        }
-        if (contains(dashboardSupportRect())) {
-            reportOpen_ = true;
-            reportUrl_ = kDashboardSupportUrl;
-            reportHeading_ = "Support PBOX";
-            reportDetail_ = kDashboardSupportUrl;
-            dirty_ = true;
             return ev;
         }
         if (contains(dashboardControllerRect())) {

@@ -45,10 +45,10 @@ constexpr int kCardGap = 24;
 constexpr int kCardPitch = kCard + kCardGap;
 constexpr int kRowPitch = 320;
 constexpr int kRowTop = 92;  // y of the focused row; its first carousel starts at +48
-constexpr int kHomeSidebarW = 350;
+constexpr int kHomeSidebarW = 230;  // ~230px modern dark sidebar (#141619)
 constexpr int kOtherSidebarW = 260;
 constexpr int kHomeSidebarX = 0;
-constexpr int kHomeContentX = 378;
+constexpr int kHomeContentX = 258;
 constexpr int kLibraryCols = 5;
 constexpr int kDashboardCard = 288, kDashboardCardGap = 18;
 constexpr int kHomeAvatarSize = 64, kHomeAvatarY = 4;
@@ -79,35 +79,45 @@ inline int homeTileX(int row, int col, int focusCol, bool rowFocused, int scroll
     if (row == 0 && rowFocused && col > focusCol) x += kHomeFocus - kHomeTile;
     return x;
 }
-// The dashboard sidebar exposes Home and Library as primary navigation; the
-// Friends and Recents summaries below are also selectable dashboard sections.
+// The dashboard sidebar exposes Home and Library as primary navigation, with
+// Switch account and Settings directly beneath them; Recents is the
+// standalone bottom section (no Friends row in this layout).
 struct NavSlot { int x, y, w, h; };
 constexpr int kNavCount = 4;
 constexpr int kNavCycleCount = 8;  // shoulder-cycle retains Consoles/Search/Accounts/Settings
 // The Home rail has two additional visible actions. Keep their focus IDs
 // separate from dashboard pages (0..3) and shoulder-cycle IDs (0..7).
 constexpr int kNavAccountFocus = 4, kNavSettingsFocus = 5;
-constexpr int kNavFocusCount = 6;
+constexpr int kNavFocusCount = 5;  // Home, Library, Account, Settings, Recents (no Friends row)
+constexpr int kSidebarRowGap = 8;
+constexpr int kSidebarMainH = 46;   // Home / Library row height
+constexpr int kSidebarSubH = 42;    // Switch account / Settings row height
+constexpr int kSidebarTopY = 92;    // y of the Home row, below the logo + divider
 inline NavSlot homeNavSlot(int i, bool collapsed = false) {
-    const int x = collapsed ? 14 : 20;
-    const int w = collapsed ? 56 : kHomeSidebarW - 40;
-    constexpr int h = 52, gap = 8, y = 126;
-    if (i < 0 || i >= kNavCount || (collapsed && i >= 2)) return {0, 0, 0, 0};
-    if (i < 2) return {x, y + i * (h + gap), w, h};
-    if (collapsed) return {0, 0, 0, 0};
-    return i == 2 ? NavSlot{14, 364, kHomeSidebarW - 28, 130}
-                  : NavSlot{14, 570, kHomeSidebarW - 28, 250};
+    const int x = collapsed ? 14 : 16;
+    const int w = collapsed ? 48 : kHomeSidebarW - 32;
+    if (i < 0 || i >= kNavCount) return {0, 0, 0, 0};
+    if (collapsed && i >= 2) return {0, 0, 0, 0};
+    if (i == 0) return {x, kSidebarTopY, w, kSidebarMainH};
+    if (i == 1) return {x, kSidebarTopY + kSidebarMainH + kSidebarRowGap, w, kSidebarMainH};
+    if (i == 2) return {0, 0, 0, 0};  // Friends: not part of this sidebar's layout
+    // i == 3: Recents - one focusable block spanning its header + list.
+    constexpr int afterSub = kSidebarTopY + 2 * kSidebarMainH + 2 * kSidebarRowGap + 2 * kSidebarSubH + kSidebarRowGap;
+    return {14, afterSub + 24, kHomeSidebarW - 28, 340};
 }
 inline NavSlot homeAccountSlot(bool collapsed = false) {
-    return collapsed ? NavSlot{0, 0, 0, 0} : NavSlot{20, 246, kHomeSidebarW - 40, 48};
+    return collapsed ? NavSlot{0, 0, 0, 0}
+                      : NavSlot{16, kSidebarTopY + 2 * kSidebarMainH + 2 * kSidebarRowGap, kHomeSidebarW - 32, kSidebarSubH};
 }
 inline NavSlot homeSettingsSlot(bool collapsed = false) {
-    return collapsed ? NavSlot{0, 0, 0, 0} : NavSlot{20, 300, kHomeSidebarW - 40, 48};
+    return collapsed ? NavSlot{0, 0, 0, 0}
+                      : NavSlot{16, kSidebarTopY + 2 * kSidebarMainH + 2 * kSidebarRowGap + kSidebarSubH + kSidebarRowGap,
+                                kHomeSidebarW - 32, kSidebarSubH};
 }
-inline Rect homeCollapseRect(bool collapsed = false) { return {14, 1014, collapsed ? 56 : kHomeSidebarW - 28, 42}; }
+inline Rect homeCollapseRect(bool collapsed = false) { return {14, 1014, collapsed ? 48 : kHomeSidebarW - 28, 42}; }
 inline Rect dashboardSearchRect() { return {kHomeContentX + 78, 24, 400, 56}; }
-inline Rect dashboardSupportRect() { return {kHomeContentX + 650, 24, 220, 56}; }
-inline Rect dashboardControllerRect() { return {kHomeContentX + 902, 24, 210, 56}; }
+inline Rect dashboardSupportRect() { return {kHomeContentX + 650, 24, 220, 56}; }  // unused by the redesigned top bar; kept for ABI/source stability
+inline Rect dashboardControllerRect() { return {kW - 390, 24, 48, 48}; }  // compact controller-status glyph, left of the account pill
 inline Rect dashboardAccountRect() { return {kW - 326, 16, 300, 68}; }
 inline Rect dashboardTabRect(int index) { return {kHomeContentX + 22 + index * 205, 146, 188, 58}; }
 inline Rect dashboardFilterRect(int index) { return {kHomeContentX + 22 + index * 158, 228, 144, 44}; }

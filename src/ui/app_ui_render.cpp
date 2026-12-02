@@ -179,21 +179,15 @@ void AppUi::drawTopBar(Canvas& c) {
         c.fillRect(search, rgba(255, 255, 255, 24), search.h / 2);
         c.strokeRect(search, rgba(255, 255, 255, 34), 1, search.h / 2);
         drawNavIcon(c, 3, search.x + 28.0f, search.y + search.h / 2.0f, kGray);
-        fonts_.regular.draw(c, "Search games", search.x + 55, search.y + 18, 20, kGray);
+        fonts_.regular.draw(c, "Search for games, people, an...", search.x + 55, search.y + 18, 19, kGray);
 
-        Rect support = dashboardSupportRect();
-        c.fillRect(support, rgba(43, 211, 151, 34), support.h / 2);
-        c.strokeRect(support, rgba(71, 231, 174, 180), 1, support.h / 2);
-        c.fillCircle(support.x + 26.0f, support.y + support.h / 2.0f, 8.0f, rgba(71, 231, 174));
-        fonts_.semibold.draw(c, "Support PBOX", support.x + 46, support.y + 17, 19, kWhite);
-
+        // Compact controller-status glyph, just left of the account pill.
         int connected = 0;
         for (const auto& pad : pads_) if (pad.connected) ++connected;
-        const int statusX = support.x + support.w + 32;
-        c.fillRect({statusX, 24, 210, 56}, rgba(255, 255, 255, 18), 22);
-        drawNavIcon(c, 2, statusX + 31.0f, 52.0f, kGray);
-        c.fillCircle(statusX + 58.0f, 41.0f, 4.5f, connected ? kGreen : rgba(220, 160, 70));
-        fonts_.semibold.draw(c, connected ? "Controller ready" : "No controller", statusX + 72, 42, 16, kGray);
+        Rect status = dashboardControllerRect();
+        c.fillRect(status, rgba(255, 255, 255, 18), status.h / 2);
+        drawNavIcon(c, 2, status.x + status.w / 2.0f, status.y + status.h / 2.0f, kGray);
+        c.fillCircle(status.x + status.w - 9.0f, status.y + 9.0f, 4.0f, connected ? kGreen : rgba(220, 160, 70));
 
         Rect account = dashboardAccountRect();
         c.fillRect(account, rgba(255, 255, 255, 20), 18);
@@ -520,123 +514,89 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
 
 void AppUi::drawTabs(Canvas& c) {
     if (screen_ == Screen::Home) {
-        c.gradientV({0, 0, kHomeSidebarW, kH}, rgba(13, 22, 34, 248), rgba(6, 11, 19, 252));
-        c.fillRect({kHomeSidebarW - 1, 0, 1, kH}, rgba(103, 173, 151, 54));
-        drawLogo(c, sidebarCollapsed_ ? 42.0f : 42.0f, 42.0f, 22.0f);
-        if (!sidebarCollapsed_) fonts_.bold.draw(c, "PBOX", 76, 28, 25, kWhite);
+        // Modern dark charcoal rail (#141619) with a subtle 1px right divider.
+        c.fillRect({0, 0, kHomeSidebarW, kH}, rgba(20, 22, 25, 255));
+        c.fillRect({kHomeSidebarW - 1, 0, 1, kH}, rgba(255, 255, 255, 16));
+        drawLogo(c, 34.0f, 34.0f, 18.0f);
+        if (!sidebarCollapsed_) fonts_.bold.draw(c, "PBOX", 62, 24, 20, kWhite);
         // Notification bell; the badge is deliberately neutral until an actual
         // notification feed exists, so the UI does not imply unread items.
-        const float bellX = sidebarCollapsed_ ? 42.0f : 214.0f;
-        c.strokeArc(bellX, 42.0f, 10.0f, 2.4f, 3.55f, 2.32f, kGray);
-        c.line(bellX - 10.0f, 44.0f, bellX - 10.0f, 50.0f, 2.2f, kGray);
-        c.line(bellX + 10.0f, 44.0f, bellX + 10.0f, 50.0f, 2.2f, kGray);
-        c.line(bellX - 11.0f, 51.0f, bellX + 11.0f, 51.0f, 2.2f, kGray);
-        c.fillCircle(bellX, 55.0f, 2.4f, kGray);
-        c.fillRect({18, 80, kHomeSidebarW - 36, 1}, rgba(255, 255, 255, 32));
+        const float bellX = sidebarCollapsed_ ? 34.0f : 196.0f;
+        c.strokeArc(bellX, 34.0f, 9.0f, 2.4f, 3.55f, 2.1f, kGray);
+        c.line(bellX - 9.0f, 36.0f, bellX - 9.0f, 41.0f, 2.0f, kGray);
+        c.line(bellX + 9.0f, 36.0f, bellX + 9.0f, 41.0f, 2.0f, kGray);
+        c.line(bellX - 10.0f, 42.0f, bellX + 10.0f, 42.0f, 2.0f, kGray);
+        c.fillCircle(bellX, 46.0f, 2.2f, kGray);
+        c.fillRect({16, 68, kHomeSidebarW - 32, 1}, rgba(255, 255, 255, 22));
 
+        // Home / Library: full-width rounded pill (#2A2D32) when active/focused.
         const char* labels[kNavCount] = {"Home", "Library", "Friends", "Recents"};
         const int icons[kNavCount] = {0, 1, 4, 6};
         const int active = searching_ ? 5 : accountManagerOpen_ ? 6 : tab_ == Tab::Consoles ? 4 : dashboardPage_;
-        for (int i = 0; i < kNavCount; ++i) {
+        for (int i = 0; i < 2; ++i) {
             const NavSlot slot = homeNavSlot(i, sidebarCollapsed_);
             if (slot.w <= 0 || slot.h <= 0) continue;
             const bool selected = i == active;
-            if (selected) {
-                c.fillRect({slot.x, slot.y, slot.w, slot.h}, rgba(37, 214, 157, 24), 14);
-                c.fillRect({slot.x, slot.y + 10, 4, slot.h - 20}, rgba(65, 229, 170), 2);
-            }
-            if (navFocus_ == i) c.strokeRect({slot.x, slot.y, slot.w, slot.h}, rgba(147, 251, 215, 210), 2, 14);
-            if (i < 2) {
-                const float cx = slot.x + (sidebarCollapsed_ ? slot.w / 2.0f : 28.0f);
-                drawNavIcon(c, icons[i], cx, slot.y + slot.h / 2.0f, selected || navFocus_ == i ? kWhite : rgba(205, 216, 228, 210));
-                if (!sidebarCollapsed_) fonts_.semibold.draw(c, labels[i], slot.x + 58, slot.y + 16, 17,
-                                                              selected || navFocus_ == i ? kWhite : kGray);
-            }
+            if (selected) c.fillRect({slot.x, slot.y, slot.w, slot.h}, rgba(42, 45, 50, 255), 12);
+            if (navFocus_ == i) c.strokeRect({slot.x, slot.y, slot.w, slot.h}, rgba(255, 255, 255, 130), 2, 12);
+            const float cx = slot.x + (sidebarCollapsed_ ? slot.w / 2.0f : 24.0f);
+            drawNavIcon(c, icons[i], cx, slot.y + slot.h / 2.0f, selected || navFocus_ == i ? kWhite : rgba(176, 184, 196, 220));
+            if (!sidebarCollapsed_) fonts_.semibold.draw(c, labels[i], slot.x + 54, slot.y + (slot.h - 20) / 2, 17,
+                                                          selected || navFocus_ == i ? kWhite : kGray);
         }
 
+        // Switch account / Settings: same pill treatment, directly beneath Library.
         if (!sidebarCollapsed_) {
             const NavSlot account = homeAccountSlot();
             const NavSlot settings = homeSettingsSlot();
             const NavSlot slots[] = {account, settings};
             const int focusIds[] = {kNavAccountFocus, kNavSettingsFocus};
             const int iconKinds[] = {4, 7};
-            const char* labels[] = {"Switch account", "Settings"};
+            const char* subLabels[] = {"Switch account", "Settings"};
             for (int i = 0; i < 2; ++i) {
                 const NavSlot& slot = slots[i];
                 const bool focused = navFocus_ == focusIds[i];
                 if (focused) {
-                    c.fillRect({slot.x, slot.y, slot.w, slot.h}, rgba(37, 214, 157, 24), 14);
-                    c.strokeRect({slot.x, slot.y, slot.w, slot.h}, rgba(147, 251, 215, 210), 2, 14);
+                    c.fillRect({slot.x, slot.y, slot.w, slot.h}, rgba(42, 45, 50, 255), 12);
+                    c.strokeRect({slot.x, slot.y, slot.w, slot.h}, rgba(255, 255, 255, 130), 2, 12);
                 }
-                const Color col = focused ? kWhite : rgba(205, 216, 228, 210);
-                drawNavIcon(c, iconKinds[i], slot.x + 28.0f, slot.y + slot.h / 2.0f, col);
-                fonts_.semibold.draw(c, labels[i], slot.x + 58, slot.y + 14, 17, focused ? kWhite : kGray);
+                const Color col = focused ? kWhite : rgba(176, 184, 196, 220);
+                drawNavIcon(c, iconKinds[i], slot.x + 24.0f, slot.y + slot.h / 2.0f, col);
+                fonts_.semibold.draw(c, subLabels[i], slot.x + 54, slot.y + (slot.h - 20) / 2, 17, focused ? kWhite : kGray);
             }
         }
 
+        // Bottom section: Recents header + vertical list of recently played games.
         if (!sidebarCollapsed_) {
-            const std::string friendTitle = tr(Str::FriendsPlayingNow);
-            auto friends = std::find_if(rows_.begin(), rows_.end(), [&](const GameRow& row) { return row.title == friendTitle; });
-            const NavSlot friendSlot = homeNavSlot(2);
-            const Rect friendRect{friendSlot.x, friendSlot.y, friendSlot.w, friendSlot.h};
-            if (dashboardPage_ == 2) c.fillRect(friendRect, rgba(37, 214, 157, 24), 14);
-            if (navFocus_ == 2) c.strokeRect(friendRect, rgba(147, 251, 215, 210), 2, 14);
-            fonts_.bold.draw(c, "FRIENDS", 22, 374, 14, dashboardPage_ == 2 ? kWhite : kDim);
-            int shown = 0, totalFriends = 0;
-            if (friends != rows_.end()) {
-                std::set<std::string> names;
-                for (const auto& game : friends->tiles) {
-                    for (const auto& person : game.friends) {
-                        if (person.gamertag.empty() || !names.insert(person.gamertag).second) continue;
-                        ++totalFriends;
-                        if (shown >= 5) continue;
-                        const int size = 46, ax = 22 + shown * 54, ay = 412;
-                        if (auto avatar = images_.get(person.gamerpicUrl, size, size)) c.drawImage(*avatar, ax, ay, 255, 18);
-                        else c.fillCircle(ax + size / 2.0f, ay + size / 2.0f, size / 2.0f, kPanel);
-                        c.strokeCircle(ax + size / 2.0f, ay + size / 2.0f, size / 2.0f + 1.5f, 1.5f, rgba(255, 255, 255, 80));
-                        c.fillCircle(ax + size - 1.0f, ay + size - 1.0f, 5.0f, kGreen);
-                        ++shown;
-                    }
-                }
-                if (shown == 0) fonts_.regular.draw(c, "No friends playing", 22, 420, 13, kDim);
-            } else {
-                fonts_.regular.draw(c, "No friends playing", 22, 420, 13, kDim);
-            }
-            if (totalFriends > 0) {
-                const std::string summary = std::to_string(totalFriends) + (totalFriends == 1 ? " friend playing" : " friends playing");
-                fonts_.semibold.draw(c, summary, 22, 468, 14, kGray);
-            }
-
             const NavSlot recentSlot = homeNavSlot(3);
-            const Rect recentRect{recentSlot.x, recentSlot.y, recentSlot.w, recentSlot.h};
-            if (dashboardPage_ == 3) c.fillRect(recentRect, rgba(37, 214, 157, 24), 14);
-            if (navFocus_ == 3) c.strokeRect(recentRect, rgba(147, 251, 215, 210), 2, 14);
-            fonts_.bold.draw(c, "RECENTS", 22, 610, 14, dashboardPage_ == 3 ? kWhite : kDim);
+            if (navFocus_ == 3) c.strokeRect({recentSlot.x, recentSlot.y, recentSlot.w, 38}, rgba(255, 255, 255, 110), 2, 10);
+            fonts_.bold.draw(c, "RECENTS", 16, recentSlot.y + 4, 13, kDim);
+            const int listTop = recentSlot.y + 34;
             const std::string recentTitle = tr(Str::JumpBackIn);
             auto recent = std::find_if(rows_.begin(), rows_.end(), [&](const GameRow& row) { return row.title == recentTitle; });
             if (recent != rows_.end() && !recent->tiles.empty()) {
-                const int count = std::min<int>(3, static_cast<int>(recent->tiles.size()));
+                const int count = std::min<int>(5, static_cast<int>(recent->tiles.size()));
                 for (int i = 0; i < count; ++i) {
                     const GameTile& tile = recent->tiles[static_cast<size_t>(i)];
-                    Rect cover{18, 638 + i * 68, 52, 52};
-                    if (auto art = images_.get(tile.tileUrl, cover.w, cover.h)) c.drawImage(*art, cover.x, cover.y, 255, 5);
-                    else c.fillRect(cover, kPlaceholder, 5);
-                    fonts_.semibold.draw(c, fonts_.semibold.fit(tile.name, 14, kHomeSidebarW - 108), 82, cover.y + 7, 14, kGray);
-                    fonts_.regular.draw(c, fonts_.regular.fit(tile.publisher.empty() ? "Recently played" : tile.publisher, 12, kHomeSidebarW - 108),
-                                        82, cover.y + 30, 12, kDim);
+                    Rect cover{16, listTop + i * 60, 44, 44};
+                    if (auto art = images_.get(tile.tileUrl, cover.w, cover.h)) c.drawImage(*art, cover.x, cover.y, 255, 6);
+                    else c.fillRect(cover, kPlaceholder, 6);
+                    fonts_.semibold.draw(c, fonts_.semibold.fit(tile.name, 14, kHomeSidebarW - 76), 70, cover.y + 4, 14, kGray);
+                    fonts_.regular.draw(c, fonts_.regular.fit(tile.publisher.empty() ? "Recently played" : tile.publisher, 12, kHomeSidebarW - 76),
+                                        70, cover.y + 25, 12, kDim);
                 }
             } else {
-                fonts_.regular.draw(c, "Your recent games", 22, 640, 13, kDim);
+                fonts_.regular.draw(c, "Your recent games", 16, listTop + 4, 13, kDim);
             }
         }
         Rect collapse = homeCollapseRect(sidebarCollapsed_);
-        c.fillRect(collapse, rgba(255, 255, 255, 16), 12);
+        c.fillRect(collapse, rgba(255, 255, 255, 14), 10);
         const float cy = collapse.y + collapse.h / 2.0f;
         const float cx = collapse.x + (sidebarCollapsed_ ? collapse.w / 2.0f : 22.0f);
         const float dx = sidebarCollapsed_ ? 4.0f : -2.0f;
         c.line(cx + dx + 3, cy - 7, cx + dx - 4, cy, 2.2f, kGray);
         c.line(cx + dx - 4, cy, cx + dx + 3, cy + 7, 2.2f, kGray);
-        if (!sidebarCollapsed_) fonts_.regular.draw(c, "Collapse sidebar", collapse.x + 44, collapse.y + 13, 14, kDim);
+        if (!sidebarCollapsed_) fonts_.regular.draw(c, "Collapse sidebar", collapse.x + 40, collapse.y + 13, 13, kDim);
         return;
     }
     // A narrow full-height navy rail, as in the reference dashboard.
@@ -1265,7 +1225,7 @@ void AppUi::drawDashboardHome(Canvas& c, uint64_t nowMs) {
             const bool focused = dashboardToolbarFocus_ == i;
             if (focused) c.fillRect({r.x, r.y, r.w, r.h}, rgba(255, 255, 255, 26), 12);
             fonts_.semibold.draw(c, tabs[i], r.x + 8, r.y + 12, 24, active ? kWhite : kDim);
-            if (active) c.fillRect({r.x + 8, r.y + r.h - 4, r.w - 16, 4}, kGreen, 2);
+            if (active) c.fillRect({r.x + 8, r.y + r.h - 4, r.w - 16, 4}, kWhite, 2);
             if (focused) c.strokeRect(r, rgba(130, 255, 205, 210), 2, 12);
         }
         const char* filters[3] = {"Owned", "Game Pass", "EA Play"};
