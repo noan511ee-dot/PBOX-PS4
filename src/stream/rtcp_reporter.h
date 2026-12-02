@@ -54,7 +54,8 @@ private:
     uint64_t lastReportUs_ = 0;
     uint64_t lastSendReportLogUs_ = 0;  // the server's report on the microphone, last logged
     uint64_t bytesSinceReport_ = 0;
-    unsigned lossyStreak_ = 0;  // consecutive reports with loss above 10% (incoming()'s thread only)
+    unsigned moderateStreak_ = 0;  // consecutive reports with 5-10% loss (incoming()'s thread only)
+    unsigned climbHold_ = 0;       // reports left before the estimate may climb again
     std::atomic<uint32_t> estimate_{0}, receiveRate_{0};
 };
 

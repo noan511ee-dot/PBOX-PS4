@@ -18,11 +18,18 @@ constexpr uint32_t kMinBitrate = 6000000;
 // interval can hold a handful of packets, and one lost packet out of three
 // reads as 33% and would needlessly cut the bitrate (blur, macroblocking).
 constexpr uint32_t kMinLossSample = 24;
-// A loss fraction (of 256) at or above which the cut happens immediately:
-// ~25%. Between the usual 10% threshold and this, the loss must repeat in
-// two consecutive reports, so a single cellular handoff burst that NACK has
-// already repaired doesn't drag the whole stream down for several seconds.
-constexpr uint8_t kSevereLossFraction = 64;
+// Loss thresholds, as in libwebrtc's loss-based controller: above 10% cut
+// at once; 5-10% is tolerated for one report (a burst NACK may already have
+// repaired) but backs off gently if it persists, so a link that sits at
+// moderate loss at the ceiling cannot stay there forever; under 2% climb.
+constexpr double kHeavyLoss = 0.10;
+constexpr double kModerateLoss = 0.05;
+constexpr double kClimbLoss = 0.02;
+// Reports (500 ms each) to wait after a cut before climbing again. A cut
+// takes about an RTT plus the sender's reaction to show, and the bottleneck
+// queue needs time to drain; climbing on the very next (still clean-looking)
+// report just overshoots again and makes the stream saw-tooth.
+constexpr unsigned kClimbHoldReports = 2;
 
 uint64_t nowUs() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -155,17 +162,33 @@ void RtcpReporter::report(uint64_t now, const rtc::message_callback& send) {
         // what arrives when the network drops packets, otherwise climb back
         // to the ceiling.
         const bool meaningful = expectedInterval >= kMinLossSample;
-        double loss = meaningful ? fraction / 256.0 : 0.0;
-        uint32_t est = estimate_;
-        const bool lossy = loss > 0.10;
-        // Cut at once on severe loss; on moderate loss only when the previous
-        // report was lossy too (a persistent condition, not one burst).
-        if (lossy && (fraction >= kSevereLossFraction || lossyStreak_ >= 1))
-            est = std::max<uint32_t>(kMinBitrate, static_cast<uint32_t>(rate * (1.0 - 0.5 * loss)));
-        else if (!lossy && loss < 0.02)
-            est = std::min<uint32_t>(maxBitrate_, std::max<uint32_t>(est, kMinBitrate) + maxBitrate_ / 10);
-        // (a first moderately lossy report just holds the estimate)
-        lossyStreak_ = lossy ? std::min(lossyStreak_ + 1, 8u) : 0u;
+        const double loss = meaningful ? fraction / 256.0 : 0.0;
+        const uint32_t prev = estimate_;
+        uint32_t est = prev;
+        if (loss > kHeavyLoss) {
+            // Cut now: waiting a report here is exactly when the queue fills.
+            // Never above the previous estimate: the measured rate can exceed
+            // it (the sender is still on an older, higher one).
+            const uint32_t cut =
+                std::max<uint32_t>(kMinBitrate, static_cast<uint32_t>(rate * (1.0 - 0.5 * loss)));
+            est = std::min(cut, std::max(prev, kMinBitrate));
+            moderateStreak_ = 0;
+            climbHold_ = kClimbHoldReports;
+        } else if (loss > kModerateLoss) {
+            if (++moderateStreak_ >= 2) {  // persistent: -10% per report until it clears
+                est = std::max<uint32_t>(kMinBitrate, static_cast<uint32_t>(prev * 0.9));
+                est = std::min(est, std::max(prev, kMinBitrate));
+                climbHold_ = kClimbHoldReports;
+            }
+        } else {
+            moderateStreak_ = 0;
+            if (loss < kClimbLoss) {
+                if (climbHold_ > 0)
+                    --climbHold_;
+                else
+                    est = std::min<uint32_t>(maxBitrate_, std::max<uint32_t>(est, kMinBitrate) + maxBitrate_ / 10);
+            }
+        }
         // The high-loss branch's safety floor must not override the user's
         // configured ceiling (for example, a 5 Mbps cap below kMinBitrate).
         est = std::min(est, maxBitrate_);

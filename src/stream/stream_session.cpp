@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -156,16 +157,22 @@ struct StreamSession::Impl {
     // path can go one-way quiet (e.g. a NAT rebind drops the server->client
     // mapping) while the SCTP/data channels and ICE state still look fine,
     // so nothing else here would otherwise notice until a much later
-    // keepalive failure or the ICE grace period above. Re-nagged every
-    // kKeyframeNagIntervalMs for as long as the condition holds.
+    // keepalive failure or the ICE grace period above. Re-nagged with
+    // backoff, and ended as recoverable after kDeadStreamMs (videoWatchdog).
     static constexpr uint64_t kInitialKeyframeNagMs = 1000;
-    static constexpr uint64_t kVideoStallMs = 1500;
-    static constexpr uint64_t kKeyframeNagIntervalMs = 1000;
-    // After this many nags in a row without a picture the interval doubles:
-    // every IDR is a large burst, and piling them onto a link that is
-    // already struggling makes the congestion (and the next stall) worse.
-    static constexpr unsigned kNagsBeforeBackoff = 3;
-    static constexpr uint64_t kKeyframeNagBackoffMs = 2000;
+    static constexpr uint64_t kVideoStallMs = 2000;
+    // Repeat nags back off (2 s, 3 s, then 4 s apart): each one makes the
+    // server produce another key frame, which at high motion is hundreds of
+    // packets. Asking again before the previous one could even arrive and be
+    // repaired only piles more load onto a link that is already struggling.
+    static constexpr uint64_t kKeyframeNagStepMs = 1000;
+    static constexpr uint64_t kKeyframeNagMaxMs = 4000;
+    // Hard limit: no video frame for this long despite the nags above means
+    // the media path is dead while ICE still reports connected (a silent NAT
+    // rebinding or a server-side stall). Nothing short of a new session fixes
+    // that, so tick() ends this one as recoverable and the app reconnects.
+    static constexpr uint64_t kDeadStreamMs = 8000;
+    static constexpr uint64_t kNoFirstFrameDeadMs = 10000;
     std::atomic<uint32_t> padsAttached{0};
     GamepadFrame lastPad[4];
     uint64_t lastPadMs[4] = {};
@@ -179,9 +186,10 @@ struct StreamSession::Impl {
     // nag" timestamps are tick()-thread-only (tick() is documented as
     // called from a single thread) and so need no synchronization.
     std::atomic<uint64_t> openedAtMs{0};
-    uint64_t nextInitialNagMs = 0;
-    uint64_t nextStallNagMs = 0;
-    unsigned initialNags = 0, stallNags = 0;  // tick()-thread only
+    uint64_t nextNagMs = 0;          // tick()-thread only
+    unsigned nags = 0;               // tick()-thread only: nags sent in this stall
+    uint64_t stallBaselineMs = 0;    // tick()-thread only: restarts the stall clock (ICE was down)
+    uint64_t lastPacketsSeen = 0;    // tick()-thread only: videoStats.packets at the previous tick
     bool loggedFirstView = false;
     bool loggedFirstMenu = false;
 
@@ -819,44 +827,59 @@ struct StreamSession::Impl {
         sendText(control, v.dump());
     }
 
-    // Nags for a fresh key frame (control-channel "videoKeyframeRequested",
-    // the same ask H264Receiver's RTCP PLI path makes) in two situations
-    // that it alone cannot cover on its own, because both can happen before
-    // any video RTP has ever arrived in this session or while none is
-    // arriving right now:
-    //  1. No first frame has shown up yet, shortly after the handshake.
-    //  2. The picture was flowing and then went quiet for a while.
-    // H264Receiver's own stuck-ring recovery only fires once at least one
-    // packet has landed (it needs that to even know the video SSRC); this
-    // covers the gap where zero packets land at all, which is exactly what
-    // a lost initial key frame on a congested cellular uplink looks like.
-    // videoReceiverRaw->requestResync() is called alongside: it is safe
-    // from this (non-libdatachannel) thread -- it only raises an atomic
-    // flag that H264Receiver consumes on its own thread, at the top of its
-    // next incoming() call, where it resets the jitter buffer and (with the
-    // real RTCP `send` callback in hand) issues the matching PLI too.
-    void videoWatchdog(uint64_t now) {
+    // Watches the picture and acts when it stops. Returns true if it ended
+    // the session (tick() must then return).
+    //
+    // Soft stage: no frame for kInitialKeyframeNagMs after the handshake, or
+    // for kVideoStallMs mid-session -> ask for a key frame over the control
+    // channel (works before any RTP has ever arrived, unlike RTCP PLI, which
+    // needs the video SSRC) and, if RTP is still arriving, also reset the
+    // receiver. H264Receiver::incoming() only runs when RTP arrives (it is
+    // not a timer), so the reset is only requested while packets flow and is
+    // consumed on the next one; with no packets at all only the control
+    // channel can help.
+    //
+    // Hard stage: if that has not brought a frame back within kDeadStreamMs
+    // (kNoFirstFrameDeadMs for a first frame that never came) the media path
+    // is dead although ICE says connected; end the session as recoverable so
+    // the app reconnects instead of sitting on a frozen picture forever.
+    //
+    // While ICE itself is Disconnected the ICE grace period decides, and the
+    // stall clock restarts, so a recovered link gets a full window to resume.
+    bool videoWatchdog(uint64_t now) {
         const uint64_t openedAt = openedAtMs.load();
-        if (!openedAt) return;
-        if (!lastVideoMs.load()) {
-            // Never got a first frame this session.
-            uint64_t due = nextInitialNagMs ? nextInitialNagMs : openedAt + kInitialKeyframeNagMs;
-            if (now < due) return;
-            XC_LOGW("no video %llu ms after connecting; asking for a key frame again",
-                    static_cast<unsigned long long>(now - openedAt));
-            nextInitialNagMs = now + (++initialNags >= kNagsBeforeBackoff ? kKeyframeNagBackoffMs : kKeyframeNagIntervalMs);
-        } else {
-            uint64_t since = now - lastVideoMs.load();
-            if (since <= kVideoStallMs) {
-                stallNags = 0;  // the picture is flowing: the next stall starts fresh
-                return;
-            }
-            if (now < nextStallNagMs) return;
-            XC_LOGW("video stalled for %llu ms; forcing a key-frame resync", static_cast<unsigned long long>(since));
-            nextStallNagMs = now + (++stallNags >= kNagsBeforeBackoff ? kKeyframeNagBackoffMs : kKeyframeNagIntervalMs);
+        if (!openedAt) return false;
+        if (disconnectedAtMs.load()) {
+            stallBaselineMs = now;
+            return false;
         }
+        const uint64_t lastVideo = lastVideoMs.load();
+        const uint64_t since = now - std::min(now, std::max({openedAt, lastVideo, stallBaselineMs}));
+        const uint64_t packets = videoStats.packets.load();
+        const bool rtpFlowing = packets != lastPacketsSeen;
+        lastPacketsSeen = packets;
+
+        const uint64_t nagAfter = lastVideo ? kVideoStallMs : kInitialKeyframeNagMs;
+        if (since <= nagAfter) {
+            nags = 0;
+            nextNagMs = 0;
+            return false;
+        }
+        const uint64_t deadAfter = lastVideo ? kDeadStreamMs : kNoFirstFrameDeadMs;
+        if (since >= deadAfter) {
+            XC_LOGW("video: no frame for %llu ms despite %u key frame request(s) (RTP %s); ending the session",
+                    static_cast<unsigned long long>(since), nags, rtpFlowing ? "still arriving" : "not arriving");
+            fail("video stream stalled", true);
+            return true;
+        }
+        if (now < nextNagMs) return false;
+        XC_LOGW("video: no frame for %llu ms (RTP %s); asking for a key frame", static_cast<unsigned long long>(since),
+                rtpFlowing ? "arriving" : "not arriving");
+        ++nags;
+        nextNagMs = now + std::min(kKeyframeNagStepMs * (nags + 1), kKeyframeNagMaxMs);
         requestKeyframe();
-        if (videoReceiverRaw) videoReceiverRaw->requestResync();
+        if (rtpFlowing && videoReceiverRaw) videoReceiverRaw->requestResync();
+        return false;
     }
 
     void tick() {
@@ -867,7 +890,7 @@ struct StreamSession::Impl {
             fail("WebRTC connection lost after ICE recovery timeout");
             return;
         }
-        videoWatchdog(now);
+        if (videoWatchdog(now)) return;
         const bool keepaliveDue = now - lastKeepaliveMs >= 30000 || (keepaliveRetryAtMs && now >= keepaliveRetryAtMs);
         if (keepaliveDue) {
             // Only this thread starts one. While the last one is still out

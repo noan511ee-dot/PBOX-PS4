@@ -555,13 +555,33 @@ void AppUi::drawTabs(Canvas& c) {
         }
 
         if (!sidebarCollapsed_) {
+            const NavSlot account = homeAccountSlot();
+            const NavSlot settings = homeSettingsSlot();
+            const NavSlot slots[] = {account, settings};
+            const int focusIds[] = {kNavAccountFocus, kNavSettingsFocus};
+            const int iconKinds[] = {4, 7};
+            const char* labels[] = {"Switch account", "Settings"};
+            for (int i = 0; i < 2; ++i) {
+                const NavSlot& slot = slots[i];
+                const bool focused = navFocus_ == focusIds[i];
+                if (focused) {
+                    c.fillRect({slot.x, slot.y, slot.w, slot.h}, rgba(37, 214, 157, 24), 14);
+                    c.strokeRect({slot.x, slot.y, slot.w, slot.h}, rgba(147, 251, 215, 210), 2, 14);
+                }
+                const Color col = focused ? kWhite : rgba(205, 216, 228, 210);
+                drawNavIcon(c, iconKinds[i], slot.x + 28.0f, slot.y + slot.h / 2.0f, col);
+                fonts_.semibold.draw(c, labels[i], slot.x + 58, slot.y + 14, 17, focused ? kWhite : kGray);
+            }
+        }
+
+        if (!sidebarCollapsed_) {
             const std::string friendTitle = tr(Str::FriendsPlayingNow);
             auto friends = std::find_if(rows_.begin(), rows_.end(), [&](const GameRow& row) { return row.title == friendTitle; });
             const NavSlot friendSlot = homeNavSlot(2);
             const Rect friendRect{friendSlot.x, friendSlot.y, friendSlot.w, friendSlot.h};
             if (dashboardPage_ == 2) c.fillRect(friendRect, rgba(37, 214, 157, 24), 14);
             if (navFocus_ == 2) c.strokeRect(friendRect, rgba(147, 251, 215, 210), 2, 14);
-            fonts_.bold.draw(c, "FRIENDS", 22, 332, 14, dashboardPage_ == 2 ? kWhite : kDim);
+            fonts_.bold.draw(c, "FRIENDS", 22, 374, 14, dashboardPage_ == 2 ? kWhite : kDim);
             int shown = 0, totalFriends = 0;
             if (friends != rows_.end()) {
                 std::set<std::string> names;
@@ -570,7 +590,7 @@ void AppUi::drawTabs(Canvas& c) {
                         if (person.gamertag.empty() || !names.insert(person.gamertag).second) continue;
                         ++totalFriends;
                         if (shown >= 5) continue;
-                        const int size = 46, ax = 22 + shown * 54, ay = 370;
+                        const int size = 46, ax = 22 + shown * 54, ay = 412;
                         if (auto avatar = images_.get(person.gamerpicUrl, size, size)) c.drawImage(*avatar, ax, ay, 255, 18);
                         else c.fillCircle(ax + size / 2.0f, ay + size / 2.0f, size / 2.0f, kPanel);
                         c.strokeCircle(ax + size / 2.0f, ay + size / 2.0f, size / 2.0f + 1.5f, 1.5f, rgba(255, 255, 255, 80));
@@ -578,27 +598,27 @@ void AppUi::drawTabs(Canvas& c) {
                         ++shown;
                     }
                 }
-                if (shown == 0) fonts_.regular.draw(c, "No friends playing", 22, 378, 13, kDim);
+                if (shown == 0) fonts_.regular.draw(c, "No friends playing", 22, 420, 13, kDim);
             } else {
-                fonts_.regular.draw(c, "No friends playing", 22, 378, 13, kDim);
+                fonts_.regular.draw(c, "No friends playing", 22, 420, 13, kDim);
             }
             if (totalFriends > 0) {
                 const std::string summary = std::to_string(totalFriends) + (totalFriends == 1 ? " friend playing" : " friends playing");
-                fonts_.semibold.draw(c, summary, 22, 426, 14, kGray);
+                fonts_.semibold.draw(c, summary, 22, 468, 14, kGray);
             }
 
             const NavSlot recentSlot = homeNavSlot(3);
             const Rect recentRect{recentSlot.x, recentSlot.y, recentSlot.w, recentSlot.h};
             if (dashboardPage_ == 3) c.fillRect(recentRect, rgba(37, 214, 157, 24), 14);
             if (navFocus_ == 3) c.strokeRect(recentRect, rgba(147, 251, 215, 210), 2, 14);
-            fonts_.bold.draw(c, "RECENTS", 22, 580, 14, dashboardPage_ == 3 ? kWhite : kDim);
+            fonts_.bold.draw(c, "RECENTS", 22, 610, 14, dashboardPage_ == 3 ? kWhite : kDim);
             const std::string recentTitle = tr(Str::JumpBackIn);
             auto recent = std::find_if(rows_.begin(), rows_.end(), [&](const GameRow& row) { return row.title == recentTitle; });
             if (recent != rows_.end() && !recent->tiles.empty()) {
                 const int count = std::min<int>(3, static_cast<int>(recent->tiles.size()));
                 for (int i = 0; i < count; ++i) {
                     const GameTile& tile = recent->tiles[static_cast<size_t>(i)];
-                    Rect cover{18, 608 + i * 68, 52, 52};
+                    Rect cover{18, 638 + i * 68, 52, 52};
                     if (auto art = images_.get(tile.tileUrl, cover.w, cover.h)) c.drawImage(*art, cover.x, cover.y, 255, 5);
                     else c.fillRect(cover, kPlaceholder, 5);
                     fonts_.semibold.draw(c, fonts_.semibold.fit(tile.name, 14, kHomeSidebarW - 108), 82, cover.y + 7, 14, kGray);
@@ -606,7 +626,7 @@ void AppUi::drawTabs(Canvas& c) {
                                         82, cover.y + 30, 12, kDim);
                 }
             } else {
-                fonts_.regular.draw(c, "Your recent games", 22, 610, 13, kDim);
+                fonts_.regular.draw(c, "Your recent games", 22, 640, 13, kDim);
             }
         }
         Rect collapse = homeCollapseRect(sidebarCollapsed_);

@@ -79,8 +79,20 @@ void AppUi::selectAccountManagerItem(int index, UiEvent& ev) {
 void AppUi::activateNav(int i, UiEvent& ev) {
     // Caller holds mutex_.
     navFocus_ = -1;
-    homeCycleIndex_ = i;
-    if (i < 4) {
+    homeCycleIndex_ = i == 8 ? 6 : i == 9 ? 7 : i;
+    if (i == 8) {
+        openAccountManager();
+    } else if (i == 9) {
+        screen_ = Screen::Settings;
+        settingsRow_ = 1;
+        settingsSidebarFocus_ = false;
+        settingsGridScrollRow_ = 0;
+        settingsFromError_ = false;
+        settingsCountry_ = settings_.loginCountry;
+        dropdownOpen_ = false;
+        filterList_ = -1;
+        dirty_ = true;
+    } else if (i < 4) {
         dashboardPage_ = i;
         tab_ = i == 1 ? Tab::Library : Tab::GamePass;
         searching_ = false;
@@ -119,7 +131,8 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     if (in.nowMs && (in.up || in.down || in.left || in.right || in.scrollRows || in.scrollCards))
         lastHomeNavigationMs_ = in.nowMs;
     if ((in.l1 || in.r1) && !startupAccountChooser_) {
-        const int current = navFocus_ >= 0 ? navFocus_ : homeCycleIndex_;
+        const int current = navFocus_ == kNavAccountFocus ? 6 : navFocus_ == kNavSettingsFocus ? 7
+                           : navFocus_ >= 0 ? navFocus_ : homeCycleIndex_;
         const int next = (current + (in.r1 ? 1 : kNavCycleCount - 1)) % kNavCycleCount;
         accountManagerOpen_ = false;
         removeAccountConfirmOpen_ = false;
@@ -248,18 +261,25 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     // The header's six buttons: Up at the top of a tab goes to them, Left /
     // Right enters the page; Up / Down move along the vertical sidebar.
     if (navFocus_ >= 0) {
-        if (in.up && navFocus_ > 0) {
-            --navFocus_;
-        } else if (in.down && navFocus_ + 1 < kNavCount) {
-            ++navFocus_;
-        } else if (in.down && navFocus_ == kNavCount - 1) {
+        constexpr int expandedFocusOrder[kNavFocusCount] = {0, 1, kNavAccountFocus, kNavSettingsFocus, 2, 3};
+        constexpr int collapsedFocusOrder[] = {0, 1};
+        const int* focusOrder = sidebarCollapsed_ ? collapsedFocusOrder : expandedFocusOrder;
+        const int focusCount = sidebarCollapsed_ ? 2 : kNavFocusCount;
+        int pos = 0;
+        while (pos < focusCount && focusOrder[pos] != navFocus_) ++pos;
+        if (in.up && pos > 0) {
+            navFocus_ = focusOrder[pos - 1];
+        } else if (in.down && pos + 1 < focusCount) {
+            navFocus_ = focusOrder[pos + 1];
+        } else if (in.down && pos == focusCount - 1) {
             sidebarCollapsed_ = !sidebarCollapsed_;
+            navFocus_ = sidebarCollapsed_ ? -1 : 1;
             dirty_ = true;
             return;
         } else if (in.right || in.back) {
             navFocus_ = -1;
         } else if (in.accept) {
-            activateNav(navFocus_, ev);
+            activateNav(navFocus_ == kNavAccountFocus ? 8 : navFocus_ == kNavSettingsFocus ? 9 : navFocus_, ev);
         }
         dirty_ = true;
         return;
@@ -567,6 +587,18 @@ UiEvent AppUi::onMouseMove(float x, float y) {
                 break;
             }
         }
+        if (!overControl) {
+            const NavSlot slots[] = {homeAccountSlot(sidebarCollapsed_), homeSettingsSlot(sidebarCollapsed_)};
+            for (int i = 0; i < 2; ++i) {
+                const NavSlot& slot = slots[i];
+                if (slot.w > 0 && x >= slot.x && x < slot.x + slot.w && y >= slot.y && y < slot.y + slot.h) {
+                    navFocus_ = i == 0 ? kNavAccountFocus : kNavSettingsFocus;
+                    dashboardToolbarFocus_ = -1;
+                    overControl = true;
+                    break;
+                }
+            }
+        }
         const Rect collapse = homeCollapseRect(sidebarCollapsed_);
         if (!overControl && x >= collapse.x && x < collapse.x + collapse.w && y >= collapse.y && y < collapse.y + collapse.h) {
             navFocus_ = -1;
@@ -635,6 +667,15 @@ UiEvent AppUi::onMouseMove(float x, float y) {
                     navFocus_ = i;
                     dirty_ = true;
                 }
+                return ev;
+            }
+        }
+        const NavSlot actionSlots[] = {homeAccountSlot(), homeSettingsSlot()};
+        for (int i = 0; i < 2; ++i) {
+            const NavSlot& slot = actionSlots[i];
+            if (x >= slot.x && x < slot.x + slot.w && y >= slot.y && y < slot.y + slot.h) {
+                navFocus_ = i == 0 ? kNavAccountFocus : kNavSettingsFocus;
+                dirty_ = true;
                 return ev;
             }
         }
@@ -991,6 +1032,14 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
             navFocus_ = -1;
             dirty_ = true;
             return ev;
+        }
+        const NavSlot actionSlots[] = {homeAccountSlot(sidebarCollapsed_), homeSettingsSlot(sidebarCollapsed_)};
+        for (int i = 0; i < 2; ++i) {
+            const NavSlot& slot = actionSlots[i];
+            if (slot.w > 0 && x >= slot.x && x < slot.x + slot.w && y >= slot.y && y < slot.y + slot.h) {
+                activateNav(i == 0 ? 8 : 9, ev);
+                return ev;
+            }
         }
         for (int i = 0; i < kNavCount; ++i) {
             const NavSlot slot = homeNavSlot(i, sidebarCollapsed_);

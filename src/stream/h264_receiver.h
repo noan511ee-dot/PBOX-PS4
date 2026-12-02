@@ -58,10 +58,9 @@ public:
     // thread). Only raises a flag; incoming() consumes it at the very top of
     // its next call, on libdatachannel's thread, where it is safe to touch
     // the ring/map state below and where the real rtc::message_callback for
-    // an RTCP PLI is actually available. Use when the video has visibly
-    // stalled (or never started) even though nothing here detected an RTP
-    // hole, which happens when packets stop arriving altogether rather than
-    // arriving with gaps -- the one case the rest of this class cannot see.
+    // an RTCP PLI is available. incoming() runs only when RTP arrives (it is
+    // not a timer), so the flag waits for the next packet; with no RTP at
+    // all it has no effect. See incoming() for what the reset does.
     void requestResync() { forceResync_.store(true, std::memory_order_relaxed); }
 
 private:

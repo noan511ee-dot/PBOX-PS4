@@ -395,18 +395,28 @@ void H264Receiver::accept(const uint8_t* d, size_t n, uint64_t now, const rtc::m
 void H264Receiver::incoming(rtc::message_vector& messages, const rtc::message_callback& send) {
     rtc::message_vector out;
     uint64_t now = platform::nowMs();
-    // A session-level watchdog (StreamSession::tick(), a different thread)
-    // asked for a clean restart: typically either no video ever arrived
-    // (mediaSsrc_ is still unknown, so the RTCP PLI below is skipped, but
-    // onKeyframeNeeded_ -> the control-channel request still goes out) or
-    // the picture stopped arriving altogether for a while. Mirrors the
-    // stuck-ring reset below, just triggered from the outside instead of by
-    // a detected gap.
+    // The session-level watchdog (StreamSession::tick(), a different thread)
+    // saw no frame for a while although RTP is arriving. Note incoming() only
+    // runs when packets arrive: there is no timer, so with no RTP at all this
+    // is never reached (the watchdog's control-channel request and, in the
+    // end, a reconnect cover that case).
+    //  - In sync (nextSeq_ >= 0) yet no frame is coming out: wedged on a hole
+    //    or a stale partial frame. Start over: clear the ring and the NACK
+    //    list and wait for a key frame.
+    //  - Already waiting for a key frame (nextSeq_ < 0): the ring holds the
+    //    key frame being received and repaired right now. Clearing it would
+    //    throw that work away, and at high motion an IDR is hundreds of
+    //    packets that take a while to complete, so a repeated flush could
+    //    keep it from ever completing. Only the request is repeated.
+    // Either way lastKeyframeRequestMs_ is reset first so the 300 ms
+    // rate-limiter cannot swallow this PLI.
     if (forceResync_.exchange(false, std::memory_order_relaxed)) {
-        clearRing();
-        missing_.clear();
-        nextSeq_ = -1;
-        lastKeyframeRequestMs_ = 0;  // allow an immediate PLI despite the 300 ms rate limit
+        if (nextSeq_ >= 0) {
+            clearRing();
+            missing_.clear();
+            nextSeq_ = -1;
+        }
+        lastKeyframeRequestMs_ = 0;
         askKeyframe(send);
     }
     for (auto it = redeliver_.begin(); it != redeliver_.end();) {

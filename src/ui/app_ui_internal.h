@@ -84,6 +84,10 @@ inline int homeTileX(int row, int col, int focusCol, bool rowFocused, int scroll
 struct NavSlot { int x, y, w, h; };
 constexpr int kNavCount = 4;
 constexpr int kNavCycleCount = 8;  // shoulder-cycle retains Consoles/Search/Accounts/Settings
+// The Home rail has two additional visible actions. Keep their focus IDs
+// separate from dashboard pages (0..3) and shoulder-cycle IDs (0..7).
+constexpr int kNavAccountFocus = 4, kNavSettingsFocus = 5;
+constexpr int kNavFocusCount = 6;
 inline NavSlot homeNavSlot(int i, bool collapsed = false) {
     const int x = collapsed ? 14 : 20;
     const int w = collapsed ? 56 : kHomeSidebarW - 40;
@@ -91,8 +95,14 @@ inline NavSlot homeNavSlot(int i, bool collapsed = false) {
     if (i < 0 || i >= kNavCount || (collapsed && i >= 2)) return {0, 0, 0, 0};
     if (i < 2) return {x, y + i * (h + gap), w, h};
     if (collapsed) return {0, 0, 0, 0};
-    return i == 2 ? NavSlot{14, 326, kHomeSidebarW - 28, 130}
+    return i == 2 ? NavSlot{14, 364, kHomeSidebarW - 28, 130}
                   : NavSlot{14, 570, kHomeSidebarW - 28, 250};
+}
+inline NavSlot homeAccountSlot(bool collapsed = false) {
+    return collapsed ? NavSlot{0, 0, 0, 0} : NavSlot{20, 246, kHomeSidebarW - 40, 48};
+}
+inline NavSlot homeSettingsSlot(bool collapsed = false) {
+    return collapsed ? NavSlot{0, 0, 0, 0} : NavSlot{20, 300, kHomeSidebarW - 40, 48};
 }
 inline Rect homeCollapseRect(bool collapsed = false) { return {14, 1014, collapsed ? 56 : kHomeSidebarW - 28, 42}; }
 inline Rect dashboardSearchRect() { return {kHomeContentX + 78, 24, 400, 56}; }
