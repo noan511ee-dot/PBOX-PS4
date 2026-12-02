@@ -29,9 +29,11 @@ bool AppUi::needsRedraw(uint64_t nowMs) const {
     // Spinners keep moving (about 30 fps is enough).
     bool spinner = screen_ == Screen::Splash || screen_ == Screen::SignIn || screen_ == Screen::Launching ||
                    screen_ == Screen::Updating ||
+                   accountWelcomeOpen_ || accountPinOpen_ ||
                    (screen_ == Screen::Settings && ((tester_ == Tester::SignInCheck && signInCheck_.running) ||
                                                     (tester_ == Tester::NetworkTest && networkTest_.running)));
-    return spinner && nowMs - lastRender_ >= 33;
+    const uint64_t redrawMs = (screen_ == Screen::Splash || accountWelcomeOpen_ || accountPinOpen_) ? 16 : 33;
+    return spinner && nowMs - lastRender_ >= redrawMs;
 }
 
 void AppUi::drawCentered(Canvas& c, const Font& f, const std::string& text, int y, int px, Color color) {
@@ -456,6 +458,114 @@ void AppUi::drawSplash(Canvas& c, uint64_t nowMs) {
     // Sign-in/network startup can take longer than five seconds. Keep the
     // Xbox-style pulse alive for the whole splash instead of leaving one
     // frame frozen while the account and library are loading.
+    animating_ = true;
+}
+
+void AppUi::drawAccountWelcome(Canvas& c, uint64_t nowMs) {
+    const float t = static_cast<float>(nowMs) * 0.001f;
+    c.clear(rgba(3, 5, 10));
+    c.gradientV({0, 0, kW, kH}, rgba(10, 17, 31), rgba(2, 4, 9));
+    for (int i = 0; i < 6; ++i) {
+        const float drift = std::sin(t * 0.23f + i * 0.9f) * 25.0f;
+        c.line(150.0f + drift, 790.0f + i * 34.0f, 980.0f + drift, 95.0f + i * 34.0f,
+               2.0f, rgba(139, 170, 215, static_cast<uint8_t>(12 + (i % 3) * 4)));
+    }
+    for (int i = 0; i < 72; ++i) {
+        const float phase = std::fmod(t * (9.0f + (i % 5) * 2.2f) + i * 73.17f, 1320.0f);
+        const float x = std::fmod(i * 211.0f + std::sin(t * 0.25f + i) * 44.0f, static_cast<float>(kW));
+        const float y = static_cast<float>(kH) - phase;
+        const float r = i % 11 == 0 ? 2.4f : 1.25f;
+        const uint8_t a = static_cast<uint8_t>(24 + (i % 4) * 10);
+        c.fillCircle(x, y, r, rgba(243, 190 + (i % 2) * 25, 104, a));
+    }
+    const float pulse = 1.0f + 0.018f * std::sin(t * 1.8f);
+    drawBrandMark(c, 960.0f, 370.0f, 66.0f * pulse, kWhite);
+    drawCentered(c, fonts_.bold, "PBOX", 475, 54, kWhite);
+    drawCentered(c, fonts_.regular, "Press any button to continue", 660, 25, rgba(225, 231, 241, 225));
+    fonts_.regular.draw(c, clockText(), kW - 180, 38, 24, rgba(245, 247, 251, 225));
+    drawHints(c, {{kIconCross, tr(Str::Select)}});
+    animating_ = true;
+}
+
+void AppUi::drawAccountPin(Canvas& c, uint64_t nowMs) {
+    const float t = static_cast<float>(nowMs) * 0.001f;
+    c.clear(rgba(3, 5, 10));
+    c.gradientV({0, 0, kW, kH}, rgba(10, 17, 31), rgba(2, 4, 9));
+    for (int i = 0; i < 5; ++i) {
+        const float drift = std::sin(t * 0.2f + i) * 20.0f;
+        c.line(120.0f + drift, 810.0f + i * 42.0f, 1080.0f + drift, 90.0f + i * 42.0f,
+               2.0f, rgba(139, 170, 215, 15));
+    }
+    for (int i = 0; i < 48; ++i) {
+        const float phase = std::fmod(t * (7.0f + (i % 4) * 2.0f) + i * 89.0f, 1240.0f);
+        c.fillCircle(std::fmod(i * 271.0f + std::sin(t * 0.22f + i) * 35.0f, static_cast<float>(kW)),
+                     static_cast<float>(kH) - phase, i % 10 == 0 ? 2.0f : 1.1f,
+                     rgba(245, 203, 130, static_cast<uint8_t>(30 + (i % 3) * 10)));
+    }
+    fonts_.regular.draw(c, clockText(), kW - 180, 38, 24, rgba(245, 247, 251, 225));
+
+    const XboxAccountChoice* selected = nullptr;
+    for (const auto& account : accounts_) if (account.id == accountPinAccountId_) { selected = &account; break; }
+    constexpr int avatar = 138;
+    const int cx = kW / 2, avatarY = 185;
+    if (selected) {
+        if (auto pic = images_.get(selected->gamerpicUrl, avatar, avatar)) c.drawImage(*pic, cx - avatar / 2, avatarY, 255, -1);
+        else {
+            c.fillCircle(cx, avatarY + avatar / 2.0f, avatar / 2.0f, rgba(41, 108, 172));
+            c.fillCircle(cx, avatarY + 52.0f, 23.0f, rgba(245, 247, 251));
+            c.fillCircle(cx, avatarY + 125.0f, 54.0f, rgba(245, 247, 251));
+            c.fillCircle(cx, avatarY + 131.0f, 44.0f, rgba(41, 108, 172));
+        }
+    }
+    c.strokeCircle(cx, avatarY + avatar / 2.0f, avatar / 2.0f + 7, 4, rgba(255, 255, 255, 210));
+    drawCentered(c, fonts_.semibold, accountPinName_, 350, 26, kWhite);
+
+    std::string title;
+    switch (accountPinStage_) {
+    case AccountPinStage::Unlock: title = "Enter your 4-digit PIN"; break;
+    case AccountPinStage::VerifyManage: title = "Enter current PIN"; break;
+    case AccountPinStage::NewPin: title = "Set a 4-digit PIN"; break;
+    case AccountPinStage::ConfirmPin: title = "Confirm your PIN"; break;
+    case AccountPinStage::ManageOptions: title = "Account PIN settings"; break;
+    }
+    drawCentered(c, fonts_.semibold, title, 402, 25, kGray);
+
+    if (accountPinStage_ == AccountPinStage::ManageOptions) {
+        const char* labels[] = {"Change PIN", "Remove PIN", "Cancel"};
+        for (int i = 0; i < 3; ++i) {
+            Rect r{610 + i * 235, 590, 205, 72};
+            c.fillRect(r, i == accountPinManageFocus_ ? rgba(255,255,255,42) : rgba(255,255,255,16), 16);
+            if (i == accountPinManageFocus_) c.strokeRect({r.x - 3, r.y - 3, r.w + 6, r.h + 6}, kWhite, 3, 18);
+            fonts_.semibold.draw(c, labels[i], r.x + (r.w - fonts_.semibold.measure(labels[i], 21)) / 2,
+                                 r.y + 23, 21, kWhite);
+        }
+        c.fillRect({0, kH - 80, kW, 80}, rgba(3, 7, 14, 200));
+        drawHints(c, {{kIconDpadLR, tr(Str::DPad)}, {kIconCross, tr(Str::Select)}, {kIconCircle, tr(Str::Back)}});
+    } else {
+        constexpr int boxW = 72, boxH = 82, gap = 28;
+        const int boxX = cx - (4 * boxW + 3 * gap) / 2;
+        for (int i = 0; i < 4; ++i) {
+            Rect r{boxX + i * (boxW + gap), 470, boxW, boxH};
+            c.fillRect(r, rgba(255, 255, 255, 18), 12);
+            c.strokeRect(r, i == static_cast<int>(accountPinDigits_.size()) ? rgba(255,255,255,230) : rgba(255,255,255,70),
+                         i == static_cast<int>(accountPinDigits_.size()) ? 3.0f : 1.5f, 12);
+            if (i < static_cast<int>(accountPinDigits_.size())) c.fillCircle(r.x + r.w / 2.0f, r.y + r.h / 2.0f, 9, kWhite);
+        }
+        const char* keys[] = {"1  D-pad Left", "2  D-pad Up", "3  D-pad Right", "4  D-pad Down", "5  R1",
+                              "6  R2", "7  L1", "8  L2", "9  Triangle", "0  Square"};
+        for (int i = 0; i < 10; ++i) {
+            const int col = i % 5, row = i / 5;
+            const int x = 510 + col * 185, y = 610 + row * 52;
+            const std::string key = keys[i];
+            fonts_.regular.draw(c, key, x, y, 18, rgba(226, 232, 242, 180));
+        }
+        if (!accountPinError_.empty() && nowMs < accountPinErrorUntil_)
+            drawCentered(c, fonts_.semibold, accountPinError_, 760, 22, rgba(255, 145, 145));
+        else if (accountPinSubmitting_)
+            drawCentered(c, fonts_.regular, "Checking securely...", 760, 20, kDim);
+        c.fillRect({0, kH - 80, kW, 80}, rgba(3, 7, 14, 200));
+        drawHints(c, {{kIconCircle, tr(Str::Back)}});
+    }
     animating_ = true;
 }
 
@@ -2269,8 +2379,13 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     }
     if ((screen_ == Screen::Home || (screen_ == Screen::Splash && startupAccountChooser_)) && accountManagerOpen_ &&
         !updatePrompt_ && !quitPrompt_) {
-        if (removeAccountConfirmOpen_) drawRemoveAccountConfirmModal(c);
-        else drawAccountManagerModal(c);
+        if (accountWelcomeOpen_) drawAccountWelcome(c, nowMs);
+        else if (accountPinOpen_) drawAccountPin(c, nowMs);
+        else if (removeAccountConfirmOpen_) drawRemoveAccountConfirmModal(c);
+        else {
+            drawAccountManagerModal(c);
+            if (startupAccountChooser_) fonts_.regular.draw(c, clockText(), kW - 180, 38, 24, rgba(245, 247, 251, 225));
+        }
     }
     if (screen_ == Screen::Home && updatePrompt_) {
         if (showingUpdateNotes_) drawUpdateNotesModal(c);

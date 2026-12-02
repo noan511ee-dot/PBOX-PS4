@@ -24,6 +24,11 @@ std::string AccountStore::tokenPath(const std::string& dataDir, const std::strin
     return dataDir + "/account_" + id + ".json";
 }
 
+std::string AccountStore::pinPath(const std::string& dataDir, const std::string& id) {
+    if (!validId(id)) return {};
+    return dataDir + "/account_pin_" + id + ".json";
+}
+
 std::string AccountStore::libraryCachePath(const std::string& dataDir, const std::string& id) {
     if (!validId(id)) return {};
     if (id == "legacy") return dataDir + "/library_cache.json";

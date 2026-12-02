@@ -1851,13 +1851,14 @@ void AppUi::drawAccountManagerModal(Canvas& c) {
         if (accountManagerFocus_ >= accountManagerScroll_ + visible)
             accountManagerScroll_ = accountManagerFocus_ - visible + 1;
 
-        c.gradientV({0, 0, kW, kH}, rgba(30, 35, 45), rgba(7, 10, 17));
+        c.gradientV({0, 0, kW, kH}, rgba(12, 19, 33), rgba(2, 4, 9));
         for (int i = 0; i < 54; ++i) {
-            const int sx = (i * 173 + 29) % kW;
-            const int sy = (i * 97 + 31) % kH;
-            const float radius = i % 11 == 0 ? 1.7f : 1.0f;
-            const Color star = i % 5 == 0 ? rgba(244, 211, 145, 74) : rgba(200, 220, 250, 42);
-            c.fillCircle(static_cast<float>(sx), static_cast<float>(sy), radius, star);
+            const float t = static_cast<float>(lastRender_) * 0.001f;
+            const float sx = std::fmod(i * 173.0f + std::sin(t * 0.22f + i * 0.7f) * 42.0f, static_cast<float>(kW));
+            const float phase = std::fmod(t * (8.0f + (i % 5) * 1.7f) + i * 97.0f, 1220.0f);
+            const float sy = static_cast<float>(kH) - phase;
+            const float radius = i % 11 == 0 ? 2.0f : 1.0f;
+            c.fillCircle(sx, sy, radius, i % 3 == 0 ? rgba(244, 198, 121, 72) : rgba(244, 198, 121, 38));
         }
         const std::string title = tr(Str::AccountChooserTitle);
         fonts_.bold.draw(c, title, (kW - fonts_.bold.measure(title, 48)) / 2, 185, 48, kWhite);
@@ -1888,12 +1889,19 @@ void AppUi::drawAccountManagerModal(Canvas& c) {
                 c.fillCircle(cx, cy + 49, 72.0f, rgba(255, 255, 255, 230));
                 c.fillCircle(cx, cy + 60, 59.0f, palette[color]);
             }
-            if (focused) c.strokeCircle(cx, cy, avatarSize / 2.0f + 10.0f, 7.0f, rgba(30, 215, 96));
-            else if (active) c.strokeCircle(cx, cy, avatarSize / 2.0f + 6.0f, 5.0f, kGreen);
+            if (focused) {
+                c.strokeCircle(cx, cy, avatarSize / 2.0f + 15.0f, 14.0f, rgba(255, 255, 255, 28));
+                c.strokeCircle(cx, cy, avatarSize / 2.0f + 9.0f, 5.0f, kWhite);
+            } else if (active) c.strokeCircle(cx, cy, avatarSize / 2.0f + 6.0f, 3.0f, rgba(255, 255, 255, 145));
             if (active) {
                 c.fillCircle(cx + 84.0f, cy + 84.0f, 18.0f, kGreen);
                 c.line(cx + 76.0f, cy + 84.0f, cx + 82.0f, cy + 90.0f, 4.0f, kBg);
                 c.line(cx + 82.0f, cy + 90.0f, cx + 94.0f, cy + 76.0f, 4.0f, kBg);
+            }
+            if (account && account->pinEnabled) {
+                const float lx = cx + 80.0f, ly = cy - 80.0f;
+                c.fillCircle(lx, ly, 22.0f, rgba(5, 9, 16, 215));
+                drawLock(c, static_cast<int>(lx), static_cast<int>(ly));
             }
 
             const std::string label = addItem ? tr(Str::AddAccount)
@@ -1914,7 +1922,7 @@ void AppUi::drawAccountManagerModal(Canvas& c) {
             c.line(kW - 98, 496, kW - 82, 480, 4, kGray);
         }
         c.fillRect({0, kH - 80, kW, 80}, rgba(3, 7, 14, 200));
-        drawHints(c, {{kIconDpadLR, tr(Str::DPad)}, {kIconCross, tr(Str::Select)}});
+        drawHints(c, {{kIconDpadLR, tr(Str::DPad)}, {kIconCross, tr(Str::Select)}, {kIconOptions, "Account PIN"}});
         return;
     }
 

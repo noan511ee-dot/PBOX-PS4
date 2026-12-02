@@ -85,6 +85,7 @@ struct XboxAccountChoice {
     std::string id;       // local random id; no credential material
     std::string gamertag;
     std::string gamerpicUrl; // optional cached public avatar URL
+    bool pinEnabled = false;
 };
 
 struct GameRow {
@@ -273,7 +274,8 @@ enum class Action {
     SwitchAccount,  // accountId identifies an already saved account
     AddAccount,     // start a separate Microsoft device-code sign-in
     RemoveAccount,  // remove the active account's local token store
-    ManagePin       // set/change/remove the local app PIN
+    ManagePin,      // set/change/remove the local app PIN
+    VerifyAccountPin, SetAccountPin, RemoveAccountPin
 };
 
 // How "Your games" is sorted (R3).
@@ -299,6 +301,8 @@ struct UiEvent {
     std::string reportWhat;  // Report: the error on screen (empty from Settings)
     std::string url;         // OpenUrl
     std::string accountId;   // account management actions
+    std::string pin;          // transient four-digit PIN; cleared by app core after use
+    std::string pinOperation; // "unlock" or "manage" for VerifyAccountPin
 };
 
 // "SOUTHCENTRALUS" -> "South Central US".
@@ -324,6 +328,8 @@ public:
     // for none (nothing shown).
     void setSubscription(const std::string& plan);
     void setAccounts(std::vector<XboxAccountChoice> accounts, const std::string& activeId);
+    void accountPinCheckFinished(const std::string& id, bool correct, const std::string& operation);
+    void accountPinStorageFinished(const std::string& id, bool success, bool enabled);
     // From the title list: a Game Pass member or not; only when the plan
     // itself isn't known ("GamePass" or nothing).
     void setMembership(bool member);
@@ -661,6 +667,11 @@ private:
     void drawRemoveTrophiesConfirmModal(Canvas& c);
     void drawRemoveAccountConfirmModal(Canvas& c);
     void drawAccountManagerModal(Canvas& c);
+    void drawAccountWelcome(Canvas& c, uint64_t nowMs);
+    void drawAccountPin(Canvas& c, uint64_t nowMs);
+    void handleAccountPinInput(const NavInput& in, UiEvent& ev);
+    void startAccountPinFlow(const std::string& id, bool unlock);
+    void closeAccountPinFlow();
     void openAccountManager();
     void focusAccountManagerItem(int index);
     void selectAccountManagerItem(int index, UiEvent& ev);
@@ -847,6 +858,16 @@ private:
     std::string activeAccountId_;
     bool accountManagerOpen_ = false;
     bool startupAccountChooser_ = false;
+    bool accountWelcomeOpen_ = false;
+    bool accountPinOpen_ = false;
+    bool accountPinSubmitting_ = false;
+    enum class AccountPinStage { Unlock, VerifyManage, NewPin, ConfirmPin, ManageOptions };
+    AccountPinStage accountPinStage_ = AccountPinStage::Unlock;
+    std::string accountPinAccountId_, accountPinName_, accountPinDigits_, accountPinFirst_, accountPinError_;
+    std::string accountPinOperation_;
+    uint64_t accountPinErrorUntil_ = 0, accountPinRetryUntil_ = 0, accountPinPulseAt_ = 0;
+    int accountPinFailures_ = 0, accountPinManageFocus_ = 0, accountPinActiveDigit_ = -1;
+    uint64_t accountPinActiveDigitUntil_ = 0;
     int accountManagerFocus_ = 0, accountManagerScroll_ = 0;
     bool dropdownOpen_ = false;  // the list of the focused settings row
     int dropdownIndex_ = 0, dropdownTop_ = 0;

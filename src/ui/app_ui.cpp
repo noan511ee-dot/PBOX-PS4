@@ -116,6 +116,9 @@ void AppUi::showSplash(const std::string& status) {
     screen_ = Screen::Splash;
     accountManagerOpen_ = false;
     startupAccountChooser_ = false;
+    accountWelcomeOpen_ = false;
+    accountPinOpen_ = false;
+    accountPinSubmitting_ = false;
     removeAccountConfirmOpen_ = false;
     status_ = status;
     splashSince_ = 0;
@@ -129,6 +132,8 @@ void AppUi::showAccountChooser() {
     splashSince_ = 0;
     openAccountManager();
     startupAccountChooser_ = true;
+    accountWelcomeOpen_ = true;
+    accountPinOpen_ = false;
     int selected = 0; // Add new is the only item on first run.
     for (size_t i = 0; i < accounts_.size(); ++i) {
         if (accounts_[i].id == activeAccountId_) {
@@ -196,6 +201,50 @@ void AppUi::setAccounts(std::vector<XboxAccountChoice> accounts, const std::stri
     std::lock_guard<std::mutex> lock(mutex_);
     accounts_ = std::move(accounts);
     activeAccountId_ = activeId;
+    dirty_ = true;
+}
+
+void AppUi::accountPinCheckFinished(const std::string& id, bool correct, const std::string& operation) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!accountPinOpen_ || accountPinAccountId_ != id) return;
+    accountPinSubmitting_ = false;
+    accountPinDigits_.assign(accountPinDigits_.size(), '\0');
+    accountPinDigits_.clear();
+    if (correct && operation == "unlock") {
+        accountPinOpen_ = false;
+        accountManagerOpen_ = false;
+        startupAccountChooser_ = false;
+        accountWelcomeOpen_ = false;
+        accountPinFailures_ = 0;
+    } else if (correct) {
+        accountPinStage_ = AccountPinStage::ManageOptions;
+        accountPinManageFocus_ = 0;
+        accountPinError_.clear();
+        accountPinFailures_ = 0;
+    } else {
+        ++accountPinFailures_;
+        const uint64_t now = platform::nowMs();
+        const uint32_t delay = std::min<uint32_t>(30000, 500u << std::min<unsigned>(accountPinFailures_ - 1, 6));
+        accountPinRetryUntil_ = now + delay;
+        accountPinError_ = tr(Str::PinWrong);
+        accountPinErrorUntil_ = now + 2500;
+    }
+    dirty_ = true;
+}
+
+void AppUi::accountPinStorageFinished(const std::string& id, bool success, bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (accountPinAccountId_ != id) return;
+    accountPinSubmitting_ = false;
+    if (success) {
+        for (auto& account : accounts_) if (account.id == id) account.pinEnabled = enabled;
+        toast_ = tr(enabled ? Str::PinSaved : Str::PinRemoved);
+        toastUntil_ = platform::nowMs() + 3000;
+        accountPinOpen_ = false;
+    } else {
+        accountPinError_ = tr(Str::PinStorageFailed);
+        accountPinErrorUntil_ = platform::nowMs() + 3000;
+    }
     dirty_ = true;
 }
 

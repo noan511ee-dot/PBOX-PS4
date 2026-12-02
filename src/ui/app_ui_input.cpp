@@ -1,8 +1,144 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 #include "ui/app_ui_internal.h"
+#include "input/pad_map.h"
 
 namespace xc::ui {
+
+void AppUi::startAccountPinFlow(const std::string& id, bool unlock) {
+    accountPinAccountId_ = id;
+    accountPinName_ = tr(Str::AccountFallbackName);
+    for (const auto& account : accounts_) {
+        if (account.id == id) {
+            if (!account.gamertag.empty()) accountPinName_ = account.gamertag;
+            break;
+        }
+    }
+    bool hasPin = false;
+    for (const auto& account : accounts_) if (account.id == id) hasPin = account.pinEnabled;
+    accountPinStage_ = unlock ? AccountPinStage::Unlock : (hasPin ? AccountPinStage::VerifyManage : AccountPinStage::NewPin);
+    accountPinOpen_ = true;
+    accountPinSubmitting_ = false;
+    accountPinDigits_.clear();
+    accountPinFirst_.clear();
+    accountPinError_.clear();
+    accountPinErrorUntil_ = accountPinRetryUntil_ = 0;
+    accountPinFailures_ = 0;
+    accountPinManageFocus_ = 0;
+    accountPinActiveDigit_ = -1;
+    accountWelcomeOpen_ = false;
+    dirty_ = true;
+}
+
+void AppUi::closeAccountPinFlow() {
+    auto wipe = [](std::string& s) {
+        volatile char* p = s.empty() ? nullptr : s.data();
+        for (size_t i = 0; i < s.size(); ++i) p[i] = 0;
+        s.clear();
+    };
+    wipe(accountPinDigits_);
+    wipe(accountPinFirst_);
+    accountPinOpen_ = false;
+    accountPinSubmitting_ = false;
+    accountPinError_.clear();
+    dirty_ = true;
+}
+
+void AppUi::handleAccountPinInput(const NavInput& in, UiEvent& ev) {
+    if (!accountPinOpen_ || accountPinSubmitting_) return;
+    if (accountPinStage_ == AccountPinStage::ManageOptions) {
+        if (in.back) {
+            closeAccountPinFlow();
+            return;
+        }
+        if (in.up || in.left) accountPinManageFocus_ = (accountPinManageFocus_ + 2) % 3;
+        if (in.down || in.right) accountPinManageFocus_ = (accountPinManageFocus_ + 1) % 3;
+        if (in.accept) {
+            if (accountPinManageFocus_ == 0) {
+                accountPinStage_ = AccountPinStage::NewPin;
+                accountPinDigits_.clear();
+                accountPinFirst_.clear();
+            } else if (accountPinManageFocus_ == 1) {
+                ev.action = Action::RemoveAccountPin;
+                ev.accountId = accountPinAccountId_;
+                accountPinSubmitting_ = true;
+            } else {
+                closeAccountPinFlow();
+            }
+        }
+        dirty_ = true;
+        return;
+    }
+
+    if (in.back) {
+        if (!accountPinDigits_.empty()) {
+            accountPinDigits_.back() = '\0';
+            accountPinDigits_.pop_back();
+        } else if (accountPinStage_ == AccountPinStage::ConfirmPin) {
+            accountPinFirst_.assign(accountPinFirst_.size(), '\0');
+            accountPinFirst_.clear();
+            accountPinStage_ = AccountPinStage::NewPin;
+        } else {
+            closeAccountPinFlow();
+        }
+        dirty_ = true;
+        return;
+    }
+    if (in.nowMs < accountPinRetryUntil_) return;
+
+    const uint32_t pressed = in.padPressed;
+    auto bit = [&](input::PadFn fn) { return (pressed & (1u << static_cast<unsigned>(fn))) != 0; };
+    int digit = -1;
+    if (bit(input::PadFn::Left)) digit = 1;
+    else if (bit(input::PadFn::Up)) digit = 2;
+    else if (bit(input::PadFn::Right)) digit = 3;
+    else if (bit(input::PadFn::Down)) digit = 4;
+    else if (bit(input::PadFn::RB)) digit = 5;
+    else if (bit(input::PadFn::RT)) digit = 6;
+    else if (bit(input::PadFn::LB)) digit = 7;
+    else if (bit(input::PadFn::LT)) digit = 8;
+    else if (bit(input::PadFn::Y)) digit = 9;
+    else if (bit(input::PadFn::X)) digit = 0;
+    if (digit < 0 || accountPinDigits_.size() >= 4) return;
+    accountPinDigits_.push_back(static_cast<char>('0' + digit));
+    accountPinActiveDigit_ = digit;
+    accountPinActiveDigitUntil_ = in.nowMs + 200;
+    dirty_ = true;
+    if (accountPinDigits_.size() != 4) return;
+
+    auto wipe = [](std::string& s) {
+        volatile char* p = s.empty() ? nullptr : s.data();
+        for (size_t i = 0; i < s.size(); ++i) p[i] = 0;
+        s.clear();
+    };
+    if (accountPinStage_ == AccountPinStage::NewPin) {
+        accountPinFirst_ = accountPinDigits_;
+        wipe(accountPinDigits_);
+        accountPinStage_ = AccountPinStage::ConfirmPin;
+        return;
+    }
+    if (accountPinStage_ == AccountPinStage::ConfirmPin) {
+        if (accountPinFirst_ == accountPinDigits_) {
+            ev.action = Action::SetAccountPin;
+            ev.accountId = accountPinAccountId_;
+            ev.pin = accountPinDigits_;
+            accountPinSubmitting_ = true;
+        } else {
+            wipe(accountPinFirst_);
+            accountPinError_ = tr(Str::PinMismatch);
+            accountPinErrorUntil_ = in.nowMs + 2500;
+            accountPinStage_ = AccountPinStage::NewPin;
+        }
+        wipe(accountPinDigits_);
+        return;
+    }
+    ev.action = Action::VerifyAccountPin;
+    ev.accountId = accountPinAccountId_;
+    ev.pin = accountPinDigits_;
+    ev.pinOperation = accountPinStage_ == AccountPinStage::Unlock ? "unlock" : "manage";
+    accountPinSubmitting_ = true;
+    wipe(accountPinDigits_);
+}
 
 void AppUi::focusAccountManagerItem(int index) {
     const int accountCount = static_cast<int>(accounts_.size());
@@ -35,23 +171,35 @@ void AppUi::selectAccountManagerItem(int index, UiEvent& ev) {
     const int accountCount = static_cast<int>(accounts_.size());
     const bool startupChoice = startupAccountChooser_;
     if (startupChoice) {
-        accountManagerOpen_ = false;
-        startupAccountChooser_ = false;
         if (index == 0) {
+            accountManagerOpen_ = false;
+            startupAccountChooser_ = false;
             ev.action = Action::AddAccount;
         } else if (index > 0 && index <= accountCount) {
-            ev.action = Action::SwitchAccount;
-            ev.accountId = accounts_[static_cast<size_t>(index - 1)].id;
+            const auto& account = accounts_[static_cast<size_t>(index - 1)];
+            if (account.pinEnabled) {
+                startAccountPinFlow(account.id, true);
+            } else {
+                accountManagerOpen_ = false;
+                startupAccountChooser_ = false;
+                ev.action = Action::SwitchAccount;
+                ev.accountId = account.id;
+            }
         }
         dirty_ = true;
         return;
     }
     if (index >= 0 && index < accountCount) {
-        accountManagerOpen_ = false;
-        startupAccountChooser_ = false;
-        if (accounts_[static_cast<size_t>(index)].id != activeAccountId_) {
+        const auto& account = accounts_[static_cast<size_t>(index)];
+        if (account.id != activeAccountId_ && account.pinEnabled) {
+            startAccountPinFlow(account.id, true);
+        } else {
+            accountManagerOpen_ = false;
+            startupAccountChooser_ = false;
+        }
+        if (account.id != activeAccountId_ && !account.pinEnabled) {
             ev.action = Action::SwitchAccount;
-            ev.accountId = accounts_[static_cast<size_t>(index)].id;
+            ev.accountId = account.id;
         }
     } else if (index == accountCount) {
         accountManagerOpen_ = false;
@@ -163,11 +311,18 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
             return;
         }
         if (startupAccountChooser_) {
+            if (in.options && accountManagerFocus_ > 0 && accountManagerFocus_ <= static_cast<int>(accounts_.size())) {
+                startAccountPinFlow(accounts_[static_cast<size_t>(accountManagerFocus_ - 1)].id, false);
+                return;
+            }
             if (in.left || in.up) focusAccountManagerItem(accountManagerFocus_ - 1);
             else if (in.right || in.down) focusAccountManagerItem(accountManagerFocus_ + 1);
             if (in.accept) selectAccountManagerItem(accountManagerFocus_, ev);
         } else {
-            if (in.back || in.options) {
+            if (in.options && accountManagerFocus_ >= 0 && accountManagerFocus_ < static_cast<int>(accounts_.size())) {
+                startAccountPinFlow(accounts_[static_cast<size_t>(accountManagerFocus_)].id, false);
+                return;
+            } else if (in.back || in.options) {
                 accountManagerOpen_ = false;
             } else {
                 if (in.scrollRows) focusAccountManagerItem(accountManagerFocus_ + in.scrollRows);
@@ -537,6 +692,7 @@ UiEvent AppUi::onMouseMove(float x, float y) {
     mouseCursorVisible_ = true;
     mouseCursorVisibleUntil_ = platform::nowMs() + 3000;
     dirty_ = true;
+    if (accountWelcomeOpen_ || accountPinOpen_) return ev;
     if (screen_ == Screen::Streaming || (screen_ == Screen::Splash && !startupAccountChooser_)) {
         return ev;
     }
@@ -827,6 +983,7 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
     mouseCursorVisible_ = true;
     mouseCursorVisibleUntil_ = platform::nowMs() + 3000;
     dirty_ = true;
+    if (accountWelcomeOpen_ || accountPinOpen_) return ev;
     if (screen_ == Screen::Streaming || (screen_ == Screen::Splash && !startupAccountChooser_)) {
         return ev;
     }
@@ -1346,8 +1503,11 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                         if (settingsRow_ == 26) {
                             if (i < accounts_.size()) {
                                 if (accounts_[i].id != activeAccountId_) {
-                                    ev.action = Action::SwitchAccount;
-                                    ev.accountId = accounts_[i].id;
+                                    if (accounts_[i].pinEnabled) startAccountPinFlow(accounts_[i].id, true);
+                                    else {
+                                        ev.action = Action::SwitchAccount;
+                                        ev.accountId = accounts_[i].id;
+                                    }
                                 }
                             } else if (i == accounts_.size()) {
                                 ev.action = Action::AddAccount;
@@ -1496,6 +1656,7 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
     mouseCursorVisible_ = true;
     mouseCursorVisibleUntil_ = platform::nowMs() + 3000;
     dirty_ = true;
+    if (accountWelcomeOpen_ || accountPinOpen_) return ev;
     if (screen_ == Screen::Streaming || (screen_ == Screen::Splash && !startupAccountChooser_)) {
         return ev;
     }
@@ -1593,6 +1754,17 @@ UiEvent AppUi::onMouseWheel(float dx, float dy) {
 UiEvent AppUi::handle(const NavInput& in) {
     std::lock_guard<std::mutex> lock(mutex_);
     UiEvent ev;
+    if (accountWelcomeOpen_) {
+        if (in.accept || in.back || in.options || in.padPressed) {
+            accountWelcomeOpen_ = false;
+            dirty_ = true;
+        }
+        return ev;
+    }
+    if (accountPinOpen_) {
+        handleAccountPinInput(in, ev);
+        return ev;
+    }
     if (screen_ == Screen::Splash) {
         if (startupAccountChooser_ && accountManagerOpen_) handleHome(in, ev);
         return ev;
@@ -1873,9 +2045,13 @@ UiEvent AppUi::handle(const NavInput& in) {
                     ev.accountId = dropdownIndex_ == 1 ? "remove" : "set";
                 } else if (in.accept && settingsRow_ == 26) {
                     if (dropdownIndex_ < accounts_.size()) {
-                        if (accounts_[static_cast<size_t>(dropdownIndex_)].id != activeAccountId_) {
-                            ev.action = Action::SwitchAccount;
-                            ev.accountId = accounts_[static_cast<size_t>(dropdownIndex_)].id;
+                        const auto& account = accounts_[static_cast<size_t>(dropdownIndex_)];
+                        if (account.id != activeAccountId_) {
+                            if (account.pinEnabled) startAccountPinFlow(account.id, true);
+                            else {
+                                ev.action = Action::SwitchAccount;
+                                ev.accountId = account.id;
+                            }
                         }
                     } else if (dropdownIndex_ == accounts_.size()) {
                         ev.action = Action::AddAccount;

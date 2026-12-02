@@ -9,6 +9,7 @@
 #include "app/autoplay.h"
 #include "app/crash_guard.h"
 #include "app/library_refresh.h"
+#include "app/local_pin.h"
 #include "app/shell.h"
 #include "app/stream_player.h"
 #include "net/http.h"
@@ -162,9 +163,12 @@ void publishAccounts(bool includeLegacy = false, const std::string& legacyName =
     if (!g_ui || !s_accounts) return;
     std::vector<ui::XboxAccountChoice> choices;
     choices.reserve(s_accounts->accounts().size());
-    for (const auto& account : s_accounts->accounts()) choices.push_back({account.id, account.gamertag, account.gamerpicUrl});
+    for (const auto& account : s_accounts->accounts())
+        choices.push_back({account.id, account.gamertag, account.gamerpicUrl,
+                           localpin::enabled(auth::AccountStore::pinPath(platform::dataDir(), account.id))});
     if (includeLegacy && !s_accounts->contains("legacy"))
-        choices.push_back({"legacy", legacyName.empty() ? ui::tr(ui::Str::AccountFallbackName) : legacyName, {}});
+        choices.push_back({"legacy", legacyName.empty() ? ui::tr(ui::Str::AccountFallbackName) : legacyName, {},
+                           localpin::enabled(auth::AccountStore::pinPath(platform::dataDir(), "legacy"))});
     g_ui->setAccounts(std::move(choices), s_activeAccountId);
 }
 
@@ -423,6 +427,7 @@ void removeSavedAccount(auth::AuthManager& am, xcloud::GssvClient& gssv, xcloud:
         return;
     }
     const std::string removedCache = activeLibraryCachePath();
+    const std::string removedPin = auth::AccountStore::pinPath(platform::dataDir(), id);
     if (!s_accounts->remove(id)) {
         if (g_ui) g_ui->showError(ui::tr(ui::Str::AccountStoreWriteFailed));
         return;
@@ -430,6 +435,7 @@ void removeSavedAccount(auth::AuthManager& am, xcloud::GssvClient& gssv, xcloud:
     clearAccountSessionUi();
     am.signOut();  // removes the selected account's refresh token from this device
     ::unlink(removedCache.c_str());
+    localpin::clear(removedPin);
     s_activeAccountId = s_accounts->activeId().empty() ? "legacy" : s_accounts->activeId();
     resetAccountClients(gssv, home);
     am.useStorePath(auth::AccountStore::tokenPath(platform::dataDir(), s_activeAccountId));

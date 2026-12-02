@@ -393,6 +393,10 @@ static void testAccountStoreIdentifiers() {
     CHECK(AccountStore::tokenPath("/data", "0123456789abcdef0123456789abcdef") ==
           "/data/account_0123456789abcdef0123456789abcdef.json");
     CHECK(AccountStore::tokenPath("/data", "../escape").empty());
+    CHECK(AccountStore::pinPath("/data", "legacy") == "/data/account_pin_legacy.json");
+    CHECK(AccountStore::pinPath("/data", "0123456789abcdef0123456789abcdef") ==
+          "/data/account_pin_0123456789abcdef0123456789abcdef.json");
+    CHECK(AccountStore::pinPath("/data", "../escape").empty());
     CHECK(AccountStore::libraryCachePath("/data", "legacy") == "/data/library_cache.json");
     CHECK(AccountStore::libraryCachePath("/data", "0123456789abcdef0123456789abcdef") ==
           "/data/library_cache_0123456789abcdef0123456789abcdef.json");

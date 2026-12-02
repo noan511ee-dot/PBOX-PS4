@@ -50,6 +50,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <sys/stat.h>
@@ -65,6 +66,9 @@ namespace {
 
 std::unique_ptr<ui::ImageCache> g_images;
 crash::Previous g_lastCrash;
+struct AccountPinResult { std::string id, operation; bool success = false, enabled = false; };
+std::mutex g_accountPinResultsMutex;
+std::deque<AccountPinResult> g_accountPinResults;
 std::string crashMarkerPath() { return platform::dataDir() + "/crash.marker"; }
 
 // "Report a problem": the bug form's link, filled in, as a QR code. `what`
@@ -152,6 +156,29 @@ void wipeSecret(std::string& value) {
     volatile char* p = value.empty() ? nullptr : value.data();
     for (size_t i = 0; i < value.size(); ++i) p[i] = 0;
     value.clear();
+}
+
+void queueAccountPinTask(ui::Action action, const ui::UiEvent& ev) {
+    const std::string id = ev.accountId;
+    std::string pin = ev.pin;
+    std::string op = ev.pinOperation;
+    const std::string path = auth::AccountStore::pinPath(platform::dataDir(), id);
+    std::thread([action, id, pin = std::move(pin), op, path]() mutable {
+        AccountPinResult result{id, op, false, false};
+        if (action == ui::Action::VerifyAccountPin) {
+            result.success = localpin::verify(path, pin);
+            result.enabled = true;
+        } else if (action == ui::Action::SetAccountPin) {
+            result.success = localpin::set(path, pin);
+            result.enabled = result.success;
+        } else if (action == ui::Action::RemoveAccountPin) {
+            result.success = localpin::clear(path);
+            result.enabled = false;
+        }
+        wipeSecret(pin);
+        std::lock_guard<std::mutex> lock(g_accountPinResultsMutex);
+        g_accountPinResults.push_back(std::move(result));
+    }).detach();
 }
 
 bool promptLocalPin(ui::Str prompt, std::string& pin) {
@@ -992,6 +1019,11 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
             g_cancel = true;
             g_command = kAddAccount;
             break;
+        case ui::Action::VerifyAccountPin:
+        case ui::Action::SetAccountPin:
+        case ui::Action::RemoveAccountPin:
+            queueAccountPinTask(ev.action, ev);
+            break;
         case ui::Action::Retry: g_command = kSignIn; break;
         case ui::Action::ConsolesShown: {
             int idle = kNone;
@@ -1157,6 +1189,27 @@ bool Core::frame() {
         g_ui->setFullscreen(on);
     }
     crash::heartbeat();
+    {
+        std::deque<AccountPinResult> results;
+        {
+            std::lock_guard<std::mutex> lock(g_accountPinResultsMutex);
+            results.swap(g_accountPinResults);
+        }
+        for (auto& result : results) {
+            if (result.operation == "unlock" || result.operation == "manage") {
+                g_ui->accountPinCheckFinished(result.id, result.success, result.operation);
+                if (!result.success) input::setRumble(70, 70, 120);
+                if (result.success && result.operation == "unlock") {
+                    ui::UiEvent switchEv;
+                    switchEv.action = ui::Action::SwitchAccount;
+                    switchEv.accountId = result.id;
+                    dispatchUiAction(switchEv);
+                }
+            } else {
+                g_ui->accountPinStorageFinished(result.id, result.success, result.enabled);
+            }
+        }
+    }
     if (ui::Screen sc = g_ui->screen(); sc != stageScreen) {
         // What the app is doing, for a crash marker (the worker names
         // the stream itself).

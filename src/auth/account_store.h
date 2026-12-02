@@ -33,6 +33,8 @@ public:
 
     // The old single-account file remains the legacy slot for safe migration.
     static std::string tokenPath(const std::string& dataDir, const std::string& id);
+    // The per-account PIN verifier is separate from tokens and keyed only by a validated local ID.
+    static std::string pinPath(const std::string& dataDir, const std::string& id);
     static std::string libraryCachePath(const std::string& dataDir, const std::string& id);
     static std::string newId();
     static bool validId(const std::string& id);
