@@ -8445,6 +8445,21 @@ static void testReleaseV155Features() {
         CHECK(objList.productIds[0] == "GP_GAME_1");
         CHECK(objList.productIds[1] == "GP_GAME_2");
 
+        // 4a. The current official Cloud All Games feed contains 3,786 IDs;
+        // parsing it must preserve the complete ordered list (not just a page).
+        std::string largeCloudFeed = R"([{"siglId":"cloud-all","title":"All games"})";
+        for (size_t i = 0; i < 3786; ++i) {
+            largeCloudFeed += ", {\"id\":\"CLOUD_" + std::to_string(i) + "\"}";
+        }
+        largeCloudFeed += "]";
+        siglFeeds[xcloud::sigl::kCloudAllGames] = std::move(largeCloudFeed);
+        xcloud::ProductList fullCloudList;
+        std::string fullCloudErr;
+        CHECK(xcloud::fetchList(xcloud::sigl::kCloudAllGames, "US", "en-US", fullCloudList, fullCloudErr));
+        CHECK(fullCloudList.productIds.size() == 3786);
+        CHECK(fullCloudList.productIds.front() == "CLOUD_0");
+        CHECK(fullCloudList.productIds.back() == "CLOUD_3785");
+
         // 5. Test resilience against corrupted or truncated cache
         std::string corruptCache = testDir + "/corrupt.json";
         platform::writeFileAtomic(corruptCache, "{ \"version\": 2, \"knownProducts\": [\"\", 123, null], \"products\": {");
