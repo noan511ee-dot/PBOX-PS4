@@ -102,7 +102,7 @@ include(cmake/deps/ffmpeg.cmake)
 # The audio queue and the microphone's framing are shared; the sound
 # devices are backends (audio_*_ps5.cpp, audio_*_sdl.cpp, audio_*_null.cpp).
 add_library(xcloud_media STATIC src/media/decoder.cpp src/media/audio_queue.cpp src/media/audio_in_common.cpp
-                                src/media/audio_encoder.cpp src/media/menu_music.cpp)
+                                src/media/audio_encoder.cpp src/media/menu_music.cpp src/media/ui_sounds.cpp)
 target_link_libraries(xcloud_media PUBLIC xcloud_core PRIVATE xc_ffmpeg)
 
 # --- Menus: software-rendered UI, Game Pass library ---------------------------

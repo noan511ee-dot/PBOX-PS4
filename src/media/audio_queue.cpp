@@ -35,6 +35,22 @@ void AudioQueue::push(const float* interleaved, size_t frames) {
     }
 }
 
+bool AudioQueue::mixAtFront(const float* interleaved, size_t frames) {
+    if (!interleaved || frames == 0 || !open_) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!open_) return false;
+
+    // When a cue arrives just as output opens, preserve all of it and let the
+    // music producer continue after the short padded tail. Normally the menu
+    // queue already holds ~100 ms, so this only extends it during startup.
+    const size_t queued = queue_.size() / 2;
+    if (queued < frames) queue_.insert(queue_.end(), (frames - queued) * 2, 0.0f);
+    for (size_t i = 0; i < frames * 2; ++i)
+        queue_[i] = std::clamp(queue_[i] + interleaved[i], -1.0f, 1.0f);
+    started_ = true;
+    return true;
+}
+
 void AudioQueue::pull(float* out, size_t frames) {
     {
         std::lock_guard<std::mutex> lock(mutex_);

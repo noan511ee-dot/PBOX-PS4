@@ -3260,6 +3260,20 @@ static void testAudioQueue() {
     q.close();
     q.push(loud, 2);
     CHECK(q.queuedFrames() == 0);
+
+    q.open();
+    q.clear();
+    const float music[8] = {0.2f, -0.2f, 0.2f, -0.2f, 0.2f, -0.2f, 0.2f, -0.2f};
+    const float cue[4] = {0.1f, -0.1f, 0.9f, -0.9f};
+    q.push(music, 4);
+    CHECK(q.mixAtFront(cue, 2));
+    float mixed[8]{};
+    q.pull(mixed, 4);
+    CHECK(std::abs(mixed[0] - 0.3f) < 1e-6f && std::abs(mixed[1] + 0.3f) < 1e-6f);
+    CHECK(mixed[2] == 1.0f && mixed[3] == -1.0f && mixed[4] == 0.2f && mixed[5] == -0.2f);
+    q.clear();
+    CHECK(q.mixAtFront(cue, 2) && q.queuedFrames() == 2);
+    q.close();
 }
 
 // The microphone's pipeline: gain (clipped), mute, the meter, 20 ms frames.

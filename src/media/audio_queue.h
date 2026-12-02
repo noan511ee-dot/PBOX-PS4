@@ -34,6 +34,9 @@ public:
 
     // Interleaved stereo frames; ignored while closed.
     void push(const float* interleaved, size_t frames);
+    // Mix a short interleaved stereo cue over the queue head. Used by menu
+    // sounds so feedback does not append behind music or delay its timeline.
+    bool mixAtFront(const float* interleaved, size_t frames);
     // `frames` stereo frames into `out`: what is queued, silence past it, at
     // the volume (clipped at full scale).
     void pull(float* out, size_t frames);

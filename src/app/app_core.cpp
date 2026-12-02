@@ -39,6 +39,7 @@
 #include "media/audio_out.h"
 #include "media/audio_queue.h"
 #include "media/menu_music.h"
+#include "media/ui_sounds.h"
 #include "platform/platform.h"
 #include "ui/app_ui.h"
 #include "ui/strings.h"
@@ -70,6 +71,9 @@ crash::Previous g_lastCrash;
 struct AccountPinResult { std::string id, operation; bool success = false, enabled = false; };
 std::mutex g_accountPinResultsMutex;
 std::deque<AccountPinResult> g_accountPinResults;
+struct AccountPinThrottle { unsigned failures = 0; uint64_t retryAtMs = 0; };
+std::mutex g_accountPinThrottleMutex;
+std::unordered_map<std::string, AccountPinThrottle> g_accountPinThrottles;
 std::string crashMarkerPath() { return platform::dataDir() + "/crash.marker"; }
 
 // "Report a problem": the bug form's link, filled in, as a QR code. `what`
@@ -159,6 +163,32 @@ void wipeSecret(std::string& value) {
     value.clear();
 }
 
+bool verifyAccountPinWithThrottle(const std::string& id, const std::string& path, const std::string& pin) {
+    const uint64_t now = platform::nowMs();
+    {
+        std::lock_guard<std::mutex> lock(g_accountPinThrottleMutex);
+        const auto it = g_accountPinThrottles.find(id);
+        if (it != g_accountPinThrottles.end() && now < it->second.retryAtMs) return false;
+    }
+
+    const bool correct = localpin::verify(path, pin);
+    std::lock_guard<std::mutex> lock(g_accountPinThrottleMutex);
+    if (correct) {
+        g_accountPinThrottles.erase(id);
+    } else {
+        auto& throttle = g_accountPinThrottles[id];
+        ++throttle.failures;
+        const uint32_t delay = std::min<uint32_t>(30000, 500u << std::min<unsigned>(throttle.failures - 1, 6));
+        throttle.retryAtMs = platform::nowMs() + delay;
+    }
+    return correct;
+}
+
+void clearAccountPinThrottle(const std::string& id) {
+    std::lock_guard<std::mutex> lock(g_accountPinThrottleMutex);
+    g_accountPinThrottles.erase(id);
+}
+
 void queueAccountPinTask(ui::Action action, const ui::UiEvent& ev) {
     const std::string id = ev.accountId;
     std::string pin = ev.pin;
@@ -167,14 +197,16 @@ void queueAccountPinTask(ui::Action action, const ui::UiEvent& ev) {
     std::thread([action, id, pin = std::move(pin), op, path]() mutable {
         AccountPinResult result{id, op, false, false};
         if (action == ui::Action::VerifyAccountPin) {
-            result.success = localpin::verify(path, pin);
+            result.success = verifyAccountPinWithThrottle(id, path, pin);
             result.enabled = true;
         } else if (action == ui::Action::SetAccountPin) {
             result.success = localpin::set(path, pin);
             result.enabled = result.success;
+            if (result.success) clearAccountPinThrottle(id);
         } else if (action == ui::Action::RemoveAccountPin) {
             result.success = localpin::clear(path);
             result.enabled = false;
+            if (result.success) clearAccountPinThrottle(id);
         }
         wipeSecret(pin);
         std::lock_guard<std::mutex> lock(g_accountPinResultsMutex);
@@ -1634,6 +1666,14 @@ bool Core::frame() {
     const bool menuMusicOn = musicScreen != ui::Screen::Launching && musicScreen != ui::Screen::Streaming &&
                              musicScreen != ui::Screen::Updating;
     media::menuMusicSetEnabled(menuMusicOn);
+    if (menuMusicOn) {
+        if (nav.accept) {
+            media::playUiSound(media::UiSound::Confirm);
+        } else if (nav.up || nav.down || nav.left || nav.right || nav.l1 || nav.r1 ||
+                   nav.scrollRows || nav.scrollCards) {
+            media::playUiSound(media::UiSound::Navigate);
+        }
+    }
 
     // Ordinary Splash screens ignore navigation in AppUi; preserve it here
     // because the startup account chooser also uses Screen::Splash.
