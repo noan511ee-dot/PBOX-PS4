@@ -40,13 +40,11 @@ bool AudioQueue::mixAtFront(const float* interleaved, size_t frames) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!open_) return false;
 
-    // When a cue arrives just as output opens, preserve all of it and let the
-    // music producer continue after the short padded tail. Normally the menu
-    // queue already holds ~100 ms, so this only extends it during startup.
-    const size_t queued = queue_.size() / 2;
-    if (queued < frames) queue_.insert(queue_.end(), (frames - queued) * 2, 0.0f);
+    // Bound transient memory even if a caller accidentally supplies a long clip.
+    frames = std::min(frames, kMaxQueued);
+    if (mixQueue_.size() < frames * 2) mixQueue_.resize(frames * 2, 0.0f);
     for (size_t i = 0; i < frames * 2; ++i)
-        queue_[i] = std::clamp(queue_[i] + interleaved[i], -1.0f, 1.0f);
+        mixQueue_[i] = std::clamp(mixQueue_[i] + interleaved[i], -1.0f, 1.0f);
     started_ = true;
     return true;
 }
@@ -82,32 +80,39 @@ void AudioQueue::pull(float* out, size_t frames) {
         if (queue_.empty() || (refilling_ && !justDry)) {
             ++stats_.empty;
             std::fill(out, out + frames * 2, 0.0f);
-            return;
-        }
-        size_t n = std::min(frames * 2, queue_.size());
-        std::copy(queue_.begin(), queue_.begin() + static_cast<long>(n), out);
-        queue_.erase(queue_.begin(), queue_.begin() + static_cast<long>(n));
-        if (resumed) {  // back after a gap: a 1 ms ramp in, no click
-            constexpr size_t kRamp = 48;
-            for (size_t i = 0; i < kRamp * 2 && i < n; i += 2) {
-                const float f = static_cast<float>(i / 2) / static_cast<float>(kRamp);
-                out[i] *= f;
-                out[i + 1] *= f;
-            }
-        }
-        if (n < frames * 2) {
-            // Soft ramp-out on the tail of partial buffer to eliminate underrun pops
-            constexpr size_t kFade = 48;
-            if (n >= kFade * 2) {
-                for (size_t i = 0; i < kFade * 2; i += 2) {
-                    float f = 1.0f - static_cast<float>(i / 2) / static_cast<float>(kFade);
-                    out[n - kFade * 2 + i] *= f;
-                    out[n - kFade * 2 + i + 1] *= f;
+        } else {
+            size_t n = std::min(frames * 2, queue_.size());
+            std::copy(queue_.begin(), queue_.begin() + static_cast<long>(n), out);
+            queue_.erase(queue_.begin(), queue_.begin() + static_cast<long>(n));
+            if (resumed) {  // back after a gap: a 1 ms ramp in, no click
+                constexpr size_t kRamp = 48;
+                for (size_t i = 0; i < kRamp * 2 && i < n; i += 2) {
+                    const float f = static_cast<float>(i / 2) / static_cast<float>(kRamp);
+                    out[i] *= f;
+                    out[i + 1] *= f;
                 }
             }
-            std::fill(out + n, out + frames * 2, 0.0f);
-            ++stats_.empty;
+            if (n < frames * 2) {
+                // Soft ramp-out on the tail of partial buffer to eliminate underrun pops
+                constexpr size_t kFade = 48;
+                if (n >= kFade * 2) {
+                    for (size_t i = 0; i < kFade * 2; i += 2) {
+                        float f = 1.0f - static_cast<float>(i / 2) / static_cast<float>(kFade);
+                        out[n - kFade * 2 + i] *= f;
+                        out[n - kFade * 2 + i + 1] *= f;
+                    }
+                }
+                std::fill(out + n, out + frames * 2, 0.0f);
+                ++stats_.empty;
+            }
         }
+
+        // Effects are mixed after pulling music so short cues never add silent
+        // frames to the producer queue or make the soundtrack wait for a tail.
+        const size_t mixed = std::min(frames * 2, mixQueue_.size());
+        for (size_t i = 0; i < mixed; ++i)
+            out[i] = std::clamp(out[i] + mixQueue_[i], -1.0f, 1.0f);
+        mixQueue_.erase(mixQueue_.begin(), mixQueue_.begin() + static_cast<long>(mixed));
     }
     if (float v = volume_.load(); v != 1.0f)
         for (size_t i = 0; i < frames * 2; ++i) out[i] = std::clamp(out[i] * v, -1.0f, 1.0f);
@@ -116,6 +121,7 @@ void AudioQueue::pull(float* out, size_t frames) {
 void AudioQueue::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     queue_.clear();
+    mixQueue_.clear();
     started_ = false;
     refilling_ = false;
     lowWater_ = SIZE_MAX;

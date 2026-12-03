@@ -34,8 +34,8 @@ public:
 
     // Interleaved stereo frames; ignored while closed.
     void push(const float* interleaved, size_t frames);
-    // Mix a short interleaved stereo cue over the queue head. Used by menu
-    // sounds so feedback does not append behind music or delay its timeline.
+    // Mix a short interleaved stereo cue over the next output frames on a
+    // separate effect lane, without extending or stalling the audio producer.
     bool mixAtFront(const float* interleaved, size_t frames);
     // `frames` stereo frames into `out`: what is queued, silence past it, at
     // the volume (clipped at full scale).
@@ -68,6 +68,7 @@ public:
 private:
     mutable std::mutex mutex_;
     std::deque<float> queue_;  // interleaved stereo
+    std::deque<float> mixQueue_;  // UI effects, mixed at pull time; not counted as music depth
     std::atomic<bool> open_{false};
     std::atomic<float> volume_{1.0f};
     Stats stats_;  // under mutex_

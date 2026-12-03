@@ -3264,15 +3264,29 @@ static void testAudioQueue() {
     q.open();
     q.clear();
     const float music[8] = {0.2f, -0.2f, 0.2f, -0.2f, 0.2f, -0.2f, 0.2f, -0.2f};
-    const float cue[4] = {0.1f, -0.1f, 0.9f, -0.9f};
+    const float cue[12] = {0.1f, -0.1f, 0.9f, -0.9f, 0.2f, -0.2f,
+                           0.25f, -0.25f, 0.3f, -0.3f, 0.35f, -0.35f};
     q.push(music, 4);
-    CHECK(q.mixAtFront(cue, 2));
+    CHECK(q.mixAtFront(cue, 6) && q.queuedFrames() == 4);
     float mixed[8]{};
     q.pull(mixed, 4);
     CHECK(std::abs(mixed[0] - 0.3f) < 1e-6f && std::abs(mixed[1] + 0.3f) < 1e-6f);
-    CHECK(mixed[2] == 1.0f && mixed[3] == -1.0f && mixed[4] == 0.2f && mixed[5] == -0.2f);
+    CHECK(mixed[2] == 1.0f && mixed[3] == -1.0f && std::abs(mixed[4] - 0.4f) < 1e-6f &&
+          std::abs(mixed[5] + 0.4f) < 1e-6f);
+    CHECK(std::abs(mixed[6] - 0.45f) < 1e-6f && std::abs(mixed[7] + 0.45f) < 1e-6f);
+    CHECK(q.queuedFrames() == 0);  // the remaining effect tail is not counted as music
+    const float nextMusic[4] = {0.15f, -0.15f, 0.15f, -0.15f};
+    q.push(nextMusic, 2);
+    float continued[4]{};
+    q.pull(continued, 2);
+    CHECK(std::abs(continued[0] - 0.45f) < 1e-6f && std::abs(continued[1] + 0.45f) < 1e-6f);
+    CHECK(std::abs(continued[2] - 0.50f) < 1e-6f && std::abs(continued[3] + 0.50f) < 1e-6f);
     q.clear();
-    CHECK(q.mixAtFront(cue, 2) && q.queuedFrames() == 2);
+    CHECK(q.mixAtFront(cue, 2) && q.queuedFrames() == 0);  // a cue still plays before music arrives
+    float effectOnly[4]{};
+    q.pull(effectOnly, 2);
+    CHECK(std::abs(effectOnly[0] - 0.1f) < 1e-6f && std::abs(effectOnly[1] + 0.1f) < 1e-6f);
+    CHECK(effectOnly[2] == 0.9f && effectOnly[3] == -0.9f);
     q.close();
 }
 
@@ -10406,6 +10420,11 @@ static void testStreamHealthAndImeText() {
 }
 
 int main() {
+    if (std::getenv("XC_TEST_AUDIO_QUEUE_ONLY")) {
+        testAudioQueueLatency();
+        testAudioQueue();
+        return g_failures ? 1 : 0;
+    }
     if (std::getenv("XC_TEST_CRASH_GUARD_ONLY")) {
         testCrashGuard();
         return g_failures ? 1 : 0;
