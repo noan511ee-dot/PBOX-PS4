@@ -26,16 +26,38 @@ namespace {
 // often a NACK is repeated, and how many times.
 constexpr uint64_t kRenackMs = 50;
 constexpr int kMaxNacks = 5;
+constexpr size_t kRingSizeForGap = 2048;  // = H264Receiver::kRingSize (private)
 constexpr size_t kMaxBuffered = 1800;      // packets (within 2048-slot ring)
 // Do not let a retransmission/network burst monopolize libdatachannel's
 // callback thread while every complete access unit is assembled and copied.
 // Any remaining complete frames stay in the ring and drain on the next RTP
 // callback (or an empty incoming() tick).
 constexpr size_t kMaxFramesPerDrain = 16;
-// Max sequence-number gap between highest_ and nextSeq_: a tighter limit
-// than kMaxBuffered for the gap check to avoid a false clearRing() on burst
-// NACK delivery. Matches the noteGap() huge-jump threshold (512).
-constexpr size_t kMaxGap = 512;
+// Safety net against a wedged decoder or a nearly overrun ring: the widest
+// sequence-number gap allowed between highest_ and nextSeq_ before the ring
+// is flushed. The former 512 (100-170 ms of video) flushed too readily during
+// ordinary repair bursts; 1536 tolerates those bursts while retaining headroom
+// in the 2048-slot ring. At 40-60 Mbps a 450 ms loss wait represents roughly
+// 1350-2250 packets, so the packet-count guard below remains the final bound
+// when the highest rate exceeds the gap budget. A loss too wide to NACK
+// (noteGap(), 512) is handled there without flushing.
+constexpr size_t kMaxGap = kRingSizeForGap * 3 / 4;
+// Minimum spacing of key frame requests while one is still awaited, by how
+// many were already sent without one arriving. A key frame at high motion is
+// hundreds of packets that need longer than 300 ms to arrive and be
+// repaired; asking again at 300 ms made the server start another one before
+// the first had finished (an IDR storm: each is several times a P frame, on
+// a link that is already losing packets).
+constexpr uint64_t kKeyframeAskSpacingMs[] = {300, 600, 1000, 1500};
+// How long to wait, at the start of a resync nobody has asked for yet, before
+// asking: the server's own first key frame is normally already on its way,
+// and at high motion on a slower link it takes a few hundred ms to arrive.
+// Asking at the first packet makes the server send a second one right behind
+// it, doubling the burst on a link that has only just started carrying video,
+// and the retransmissions for everything queued behind it arrive late. Later
+// asks (after any loss, flush or outage, once one has been sent) are not
+// delayed: they follow kKeyframeAskSpacingMs.
+constexpr uint64_t kFirstIdrGraceMs = 400;
 
 constexpr uint8_t kStartCode[] = {0, 0, 0, 1};
 
@@ -154,8 +176,10 @@ void H264Receiver::sendPli(const rtc::message_callback& send) {
 void H264Receiver::askKeyframe(const rtc::message_callback& send) {
     waitingKeyframe_ = true;
     uint64_t now = platform::nowMs();
-    if (now - lastKeyframeRequestMs_ < 300) return;  // one request per burst
+    const size_t step = std::min<size_t>(keyframeAsks_, std::size(kKeyframeAskSpacingMs) - 1);
+    if (now - lastKeyframeRequestMs_ < kKeyframeAskSpacingMs[step]) return;  // one request per burst
     lastKeyframeRequestMs_ = now;
+    ++keyframeAsks_;
     ++stats_.keyframeRequests;
     sendPli(send);
     if (onKeyframeNeeded_) onKeyframeNeeded_();
@@ -164,6 +188,12 @@ void H264Receiver::askKeyframe(const rtc::message_callback& send) {
 void H264Receiver::noteGap(int64_t from, int64_t to, uint64_t now, const rtc::message_callback& send) {
     if (to - from > 512) {  // a huge jump: not worth NACKing, resynchronise
         stats_.lost += static_cast<uint64_t>(to - from);
+        // Frames already complete before the hole still go out; drain() then
+        // reaches `from`, finds its wait already used up (and no NACK left to
+        // send) and drops the damaged frames at once, asking for a key frame,
+        // instead of idling for lossWaitMs() first or flushing the whole ring.
+        const uint64_t wait = lossWaitMs();
+        missing_[from] = Missing{now >= wait ? now - wait : 0, now, kMaxNacks};
         return;
     }
     std::vector<int64_t> seqs;
@@ -322,7 +352,10 @@ void H264Receiver::drain(uint64_t now, rtc::message_vector& out, const rtc::mess
             ++stats_.framesDropped;  // would decode against lost references
             continue;
         }
-        if (key) waitingKeyframe_ = false;
+        if (key) {
+            waitingKeyframe_ = false;
+            keyframeAsks_ = 0;  // answered: the next loss starts with the short spacing
+        }
         ++stats_.framesOut;
         if (lastFrameMs_) {
             const int64_t late = static_cast<int64_t>(now - lastFrameMs_) - static_cast<int32_t>(ts - lastFrameTs_) / 90;
@@ -393,7 +426,11 @@ void H264Receiver::accept(const uint8_t* d, size_t n, uint64_t now, const rtc::m
 }
 
 void H264Receiver::incoming(rtc::message_vector& messages, const rtc::message_callback& send) {
-    rtc::message_vector out;
+    // outBuf_ is reused (swapped with `messages` at the end, so the two
+    // vectors' buffers trade places) instead of a new vector per call: no
+    // allocation per incoming() once the capacities have settled.
+    rtc::message_vector& out = outBuf_;
+    out.clear();
     uint64_t now = platform::nowMs();
     // The session-level watchdog (StreamSession::tick(), a different thread)
     // saw no frame for a while although RTP is arriving. Note incoming() only
@@ -437,14 +474,23 @@ void H264Receiver::incoming(rtc::message_vector& messages, const rtc::message_ca
     resendNacks(now, send);
     drain(now, out, send);
     raiseMax(stats_.maxBurst, out.size());
-    // Still without a key frame: ask again (askKeyframe allows one every
-    // 300 ms), as the request or the key frame itself may have been lost;
+    // Still without a key frame: ask again (askKeyframe applies adaptive
+    // spacing), as the request or key frame itself may have been lost;
     // otherwise the picture stays frozen until the buffer overflows (seconds).
-    if (nextSeq_ < 0 && packetCount_ > 0) askKeyframe(send);
+    if (nextSeq_ < 0 && packetCount_ > 0) {
+        if (!resyncSinceMs_) resyncSinceMs_ = now;
+        // The grace is only for the very first resync of the session. Once any
+        // key frame has been requested (stats_.keyframeRequests counts the
+        // ones actually sent), later asks follow askKeyframe's own spacing:
+        // delaying them as well would stretch every repeated loss event.
+        if (stats_.keyframeRequests.load() > 0 || now - resyncSinceMs_ >= kFirstIdrGraceMs) askKeyframe(send);
+    } else {
+        resyncSinceMs_ = 0;
+    }
     // Two independent stuck conditions with separate thresholds:
     // 1. Total buffered packets exceeded (ring nearly full -> decoder not consuming).
     // 2. The gap nextSeq_..highest_ is too wide (retransmission storm, decoder wedged).
-    //    Uses kMaxGap (512) so burst NACK delivery after a brief pause does not
+    //    Uses kMaxGap (1536) so burst NACK delivery after a brief pause does not
     //    falsely clear the ring; the noteGap() huge-jump guard uses the same value.
     // Fix C: reset lastKeyframeRequestMs_ before askKeyframe so the 300 ms
     // rate-limiter does not suppress the PLI that must follow clearRing().
@@ -457,6 +503,7 @@ void H264Receiver::incoming(rtc::message_vector& messages, const rtc::message_ca
         askKeyframe(send);
     }
     messages.swap(out);
+    out.clear();  // the RTP packets just handled: release them now
 }
 
 uint64_t H264Receiver::firstPacketUs(uint32_t rtpTimestamp) const {
@@ -468,7 +515,12 @@ uint64_t H264Receiver::firstPacketUs(uint32_t rtpTimestamp) const {
 uint64_t H264Receiver::lossWaitMs() const {
     const int rtt = rttMs_;
     if (rtt <= 0) return waitMs_;
-    return std::clamp<uint64_t>(static_cast<uint64_t>(rtt) * 2 + 30, waitMs_, 300);
+    // Capped at 450 ms (was 300): waiting for a retransmission is cheaper than
+    // dropping the frame, because the alternative is a key frame, which costs
+    // at least a full round trip plus the time to send it. With the old cap
+    // a path above ~135 ms RTT only ever got one NACK retry before the frame
+    // was given up on.
+    return std::clamp<uint64_t>(static_cast<uint64_t>(rtt) * 2 + 30, waitMs_, 450);
 }
 
 uint64_t H264Receiver::renackMs() const {

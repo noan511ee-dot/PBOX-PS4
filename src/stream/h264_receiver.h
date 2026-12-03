@@ -123,6 +123,9 @@ private:
     bool waitingKeyframe_ = true;
     uint32_t mediaSsrc_ = 0;
     uint64_t lastKeyframeRequestMs_ = 0;
+    unsigned keyframeAsks_ = 0;            // requests sent since the last key frame arrived
+    uint64_t resyncSinceMs_ = 0;           // when the current wait for a key frame began (0 = not waiting)
+    rtc::message_vector outBuf_;           // incoming()'s reused output vector
     uint64_t oversized_ = 0;  // payloads too large for a slot, dropped
     std::atomic<bool> forceResync_{false};  // set from any thread; consumed in incoming()
     int simulatedLoss_ = 0;

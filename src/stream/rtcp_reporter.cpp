@@ -25,11 +25,21 @@ constexpr uint32_t kMinLossSample = 24;
 constexpr double kHeavyLoss = 0.10;
 constexpr double kModerateLoss = 0.05;
 constexpr double kClimbLoss = 0.02;
-// Reports (500 ms each) to wait after a cut before climbing again. A cut
-// takes about an RTT plus the sender's reaction to show, and the bottleneck
-// queue needs time to drain; climbing on the very next (still clean-looking)
-// report just overshoots again and makes the stream saw-tooth.
-constexpr unsigned kClimbHoldReports = 2;
+// Reports (500 ms each) to wait after a cut before climbing again: the sender
+// needs about an RTT to apply it and the bottleneck queue a moment to drain,
+// so the very next clean-looking report proves little. One report is enough
+// for that; waiting longer only stretches a brief dip into a visibly soft
+// picture.
+constexpr unsigned kClimbHoldReports = 1;
+// After a cut the estimate remembers what the link was recently seen to carry
+// cleanly (the receive rate of the last report with under 2% loss, plus 10%
+// of headroom, and never above 90% of the level that was just cut). Below
+// that it climbs fast, +50% per report: a brief dip is then repaired in two or
+// three reports instead of creeping back, and the target is something the link
+// actually delivered, not just a number that was once offered. At or above it
+// it only probes, +5% of the ceiling per report, so finding the real limit
+// again doesn't overshoot it.
+constexpr unsigned kProbeDivisor = 20;
 
 uint64_t nowUs() {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -172,21 +182,33 @@ void RtcpReporter::report(uint64_t now, const rtc::message_callback& send) {
             const uint32_t cut =
                 std::max<uint32_t>(kMinBitrate, static_cast<uint32_t>(rate * (1.0 - 0.5 * loss)));
             est = std::min(cut, std::max(prev, kMinBitrate));
+            // Repeated cuts ratchet this down: each one is taken from a level
+            // that has just failed, and cleanRate_ only follows clean reports.
+            recoverTo_ = std::max<uint32_t>(
+                est, static_cast<uint32_t>(std::min<uint64_t>(uint64_t(std::max(prev, kMinBitrate)) * 9 / 10,
+                                                              uint64_t(cleanRate_) * 11 / 10)));
             moderateStreak_ = 0;
             climbHold_ = kClimbHoldReports;
         } else if (loss > kModerateLoss) {
             if (++moderateStreak_ >= 2) {  // persistent: -10% per report until it clears
                 est = std::max<uint32_t>(kMinBitrate, static_cast<uint32_t>(prev * 0.9));
                 est = std::min(est, std::max(prev, kMinBitrate));
+                recoverTo_ = est;  // sustained moderate loss: nothing to snap back to
                 climbHold_ = kClimbHoldReports;
             }
         } else {
             moderateStreak_ = 0;
             if (loss < kClimbLoss) {
+                if (meaningful) cleanRate_ = rate;
                 if (climbHold_ > 0)
                     --climbHold_;
-                else
-                    est = std::min<uint32_t>(maxBitrate_, std::max<uint32_t>(est, kMinBitrate) + maxBitrate_ / 10);
+                else if (est < recoverTo_) {
+                    const uint32_t base = std::max<uint32_t>(est, kMinBitrate);
+                    est = std::min<uint32_t>(recoverTo_, base + std::max<uint32_t>(base / 2, maxBitrate_ / 10));
+                } else {
+                    recoverTo_ = 0;  // back at the old level: probe gently from here
+                    est = std::min<uint32_t>(maxBitrate_, std::max<uint32_t>(est, kMinBitrate) + maxBitrate_ / kProbeDivisor);
+                }
             }
         }
         // The high-loss branch's safety floor must not override the user's

@@ -2150,23 +2150,28 @@ static void testH264LargeGapForcesKeyframe() {
         return rtc::make_message(reinterpret_cast<const std::byte*>(b.data()),
                                  reinterpret_cast<const std::byte*>(b.data()) + b.size());
     };
-    // Build the backlog before starting the keyframe-request rate limiter.
+    // Build a backlog beyond the widened 1536-packet stuck threshold.
     rtc::message_vector backlog;
-    for (uint16_t s = 4; s < 518; ++s)
+    for (uint16_t s = 4; s < 1605; ++s)
         backlog.push_back(packet(s, static_cast<uint32_t>(s) * 1500u, true, 0x41));
 
-    // A non-IDR frame causes the first keyframe request.
+    // The initial IDR grace avoids requesting a duplicate while the server's
+    // first key frame is already in flight.
     rtc::message_vector initial{packet(0, 0, true, 0x41)};
     rx.incoming(initial, [](rtc::message_ptr) { return true; });
+    CHECK(keyframeAsks == 0);
+    xc::platform::sleepMs(410);
+    rtc::message_vector tick;
+    rx.incoming(tick, [](rtc::message_ptr) { return true; });
     CHECK(keyframeAsks == 1);
 
     // Resume from a complete IDR, then leave seq 3 missing while later packets
-    // accumulate. highest_ - nextSeq_ becomes 514, exceeding kMaxGap (512).
+    // accumulate. highest_ - nextSeq_ exceeds kMaxGap (1536).
     rtc::message_vector resume{packet(1, 1500, true, 0x65), packet(2, 3000, true, 0x41)};
     rx.incoming(resume, [](rtc::message_ptr) { return true; });
     CHECK(keyframeAsks == 1);
     rx.incoming(backlog, [](rtc::message_ptr) { return true; });
-    CHECK(keyframeAsks == 2);  // reset permits an immediate recovery request
+    CHECK(keyframeAsks == 2);  // a forced stuck reset permits an immediate recovery request
 }
 
 // A 400-sequence backlog after a small hole is below the stuck threshold;
@@ -2208,8 +2213,10 @@ static void testH264LossWaitFollowsRtt() {
     CHECK(rx.lossWaitMs() == 90 && rx.renackMs() == 50);
     rx.setRttMs(68);  // issue #317 (PS4): 166 ms, a second NACK after 78
     CHECK(rx.lossWaitMs() == 166 && rx.renackMs() == 78);
-    rx.setRttMs(141);  // issue #342: 300 ms at most
-    CHECK(rx.lossWaitMs() == 300 && rx.renackMs() == 151);
+    rx.setRttMs(141);  // allow two NACK chances above the former 300ms cap
+    CHECK(rx.lossWaitMs() == 312 && rx.renackMs() == 151);
+    rx.setRttMs(260);  // high-RTT cap
+    CHECK(rx.lossWaitMs() == 450 && rx.renackMs() == 250);
     rx.setRttMs(-1);  // not measured any more: the default again
     CHECK(rx.lossWaitMs() == 90);
 }

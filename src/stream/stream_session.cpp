@@ -222,7 +222,15 @@ struct StreamSession::Impl {
             while (!rttProbeStop.load()) {
                 if (!open.load()) break;
                 try {
-                    if (auto rtt = peer->rtt()) cachedRttMs = static_cast<int>(rtt->count());
+                    if (auto rtt = peer->rtt()) {
+                        cachedRttMs = static_cast<int>(rtt->count());
+                        // The receiver's loss wait and NACK pacing follow the
+                        // RTT; feed it from here rather than relying on
+                        // someone polling StreamSession::rttMs() (a stats
+                        // getter), or it runs on its fixed defaults, which
+                        // are too short for a high-RTT cellular path.
+                        if (videoReceiverRaw) videoReceiverRaw->setRttMs(cachedRttMs.load());
+                    }
                 } catch (const std::exception&) {
                 } catch (...) {
                 }

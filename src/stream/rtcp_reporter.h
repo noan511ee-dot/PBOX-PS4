@@ -56,6 +56,8 @@ private:
     uint64_t bytesSinceReport_ = 0;
     unsigned moderateStreak_ = 0;  // consecutive reports with 5-10% loss (incoming()'s thread only)
     unsigned climbHold_ = 0;       // reports left before the estimate may climb again
+    uint32_t recoverTo_ = 0;       // level to climb back to quickly after a cut (0 = none)
+    uint32_t cleanRate_ = 0;       // receive rate (bits/s) of the last report with under 2% loss
     std::atomic<uint32_t> estimate_{0}, receiveRate_{0};
 };
 
