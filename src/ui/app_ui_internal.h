@@ -45,10 +45,10 @@ constexpr int kCardGap = 24;
 constexpr int kCardPitch = kCard + kCardGap;
 constexpr int kRowPitch = 320;
 constexpr int kRowTop = 92;  // y of the focused row; its first carousel starts at +48
-constexpr int kHomeSidebarW = 230;  // ~230px modern dark sidebar (#141619)
+constexpr int kHomeSidebarW = 68;   // slim icon-only rail (#141619)
 constexpr int kOtherSidebarW = 260;
 constexpr int kHomeSidebarX = 0;
-constexpr int kHomeContentX = 258;
+constexpr int kHomeContentX = 96;
 constexpr int kLibraryCols = 5;
 constexpr int kDashboardCard = 288, kDashboardCardGap = 18;
 constexpr int kHomeAvatarSize = 64, kHomeAvatarY = 4;
@@ -82,38 +82,50 @@ inline int homeTileX(int row, int col, int focusCol, bool rowFocused, int scroll
 // The dashboard sidebar exposes Home, Library, and Friends, followed by
 // Switch account and Settings; Recents remains the standalone lower section.
 struct NavSlot { int x, y, w, h; };
-constexpr int kNavCount = 4;
+constexpr int kNavCount = 4;  // dashboard pages; the visual rail has its own count
+constexpr int kRailCount = 6;
 constexpr int kNavCycleCount = 8;  // shoulder-cycle retains Consoles/Search/Accounts/Settings
 // The Home rail has two additional visible actions. Keep their focus IDs
 // separate from dashboard pages (0..3) and shoulder-cycle IDs (0..7).
 constexpr int kNavAccountFocus = 4, kNavSettingsFocus = 5;
-constexpr int kNavFocusCount = 6;  // Home, Library, Friends, Account, Settings, Recents
+constexpr int kNavFocusCount = 6;  // Home, Library, Consoles, Search, Account, Settings
 constexpr int kSidebarRowGap = 8;
 constexpr int kSidebarMainH = 46;   // Home / Library row height
 constexpr int kSidebarSubH = 42;    // Switch account / Settings row height
 constexpr int kSidebarTopY = 92;    // y of the Home row, below the logo + divider
-inline NavSlot homeNavSlot(int i, bool collapsed = false) {
-    const int x = collapsed ? 14 : 16;
-    const int w = collapsed ? 48 : kHomeSidebarW - 32;
-    if (i < 0 || i >= kNavCount) return {0, 0, 0, 0};
-    if (collapsed && i >= 2) return {0, 0, 0, 0};
-    if (i == 0) return {x, kSidebarTopY, w, kSidebarMainH};
-    if (i == 1) return {x, kSidebarTopY + kSidebarMainH + kSidebarRowGap, w, kSidebarMainH};
-    if (i == 2) return {x, kSidebarTopY + 2 * (kSidebarMainH + kSidebarRowGap), w, kSidebarMainH};
-    // i == 3: Recents - one focusable block spanning its header + list.
-    constexpr int afterSub = kSidebarTopY + 3 * kSidebarMainH + 4 * kSidebarRowGap + 2 * kSidebarSubH;
-    return {14, afterSub + 24, kHomeSidebarW - 28, 340};
+constexpr int kRailIcon = 44;
+constexpr int kRailPitch = 68;
+constexpr int kRailTopY = 108;
+inline NavSlot homeNavSlot(int i, bool /*collapsed*/ = false) {
+    if (i < 0 || i >= kRailCount) return {0, 0, 0, 0};
+    return {(kHomeSidebarW - kRailIcon) / 2, kRailTopY + i * kRailPitch, kRailIcon, kRailIcon};
+}
+inline int homeActiveRail(Tab tab, bool searching, bool accountOpen) {
+    if (searching) return 3;
+    if (accountOpen) return 4;
+    if (tab == Tab::Consoles) return 2;
+    if (tab == Tab::Library) return 1;
+    return 0;
+}
+inline int railActivateArg(int rail) {
+    switch (rail) {
+    case 0: return 0;
+    case 1: return 1;
+    case 2: return 4;
+    case 3: return 5;
+    case 4: return 8;
+    default: return 9;
+    }
 }
 inline NavSlot homeAccountSlot(bool collapsed = false) {
-    return collapsed ? NavSlot{0, 0, 0, 0}
-                      : NavSlot{16, kSidebarTopY + 3 * kSidebarMainH + 3 * kSidebarRowGap, kHomeSidebarW - 32, kSidebarSubH};
+    (void)collapsed;
+    return homeNavSlot(4);
 }
 inline NavSlot homeSettingsSlot(bool collapsed = false) {
-    return collapsed ? NavSlot{0, 0, 0, 0}
-                      : NavSlot{16, kSidebarTopY + 3 * kSidebarMainH + 4 * kSidebarRowGap + kSidebarSubH,
-                                kHomeSidebarW - 32, kSidebarSubH};
+    (void)collapsed;
+    return homeNavSlot(5);
 }
-inline Rect homeCollapseRect(bool collapsed = false) { return {14, 1014, collapsed ? 48 : kHomeSidebarW - 28, 42}; }
+inline Rect homeCollapseRect(bool /*collapsed*/ = false) { return {0, 0, 0, 0}; }
 inline Rect dashboardSearchRect() { return {kHomeContentX + 78, 24, 400, 56}; }
 inline Rect dashboardSupportRect() { return {kHomeContentX + 650, 24, 220, 56}; }  // unused by the redesigned top bar; kept for ABI/source stability
 inline Rect dashboardControllerRect() { return {kW - 390, 24, 48, 48}; }  // compact controller-status glyph, left of the account pill

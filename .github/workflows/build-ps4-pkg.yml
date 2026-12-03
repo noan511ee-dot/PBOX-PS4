@@ -85,8 +85,8 @@ jobs:
         id: package
         env:
           XC_PS4_TITLE: "PBOX - PS4"
-          XC_PS4_TITLE_ID: "PSBX00001"
-          XC_PS4_CONTENT_ID: "IV0000-PSBX00001_00-PSBOXCLOUDGAME00"
+          XC_PS4_TITLE_ID: "PBOX00011"
+          XC_PS4_CONTENT_ID: "IV0000-PBOX00011_00-PSBOXCLOUDGAME00"
         run: |
           version="${{ steps.version.outputs.version }}"
           IFS=. read -r major minor patch <<< "$version"

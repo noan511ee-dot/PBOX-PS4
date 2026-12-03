@@ -8038,13 +8038,15 @@ static void testBlock4OwnershipAndRecents() {
 }
 
 void testPhase1BugFixesAndPhase2Optimizations() {
-    // Sidebar hit regions follow the visible Home/Library/Friends/Recents
-    // layout; collapsed mode keeps only the two primary navigation icons.
+    // Dashboard pages remain four; the redesigned Home rail has six fixed
+    // targets, including account switching and Settings.
     CHECK(ui::kNavCount == 4);
+    CHECK(ui::kRailCount == 6);
     CHECK(ui::homeNavSlot(0).y < ui::homeNavSlot(1).y);
     CHECK(ui::homeNavSlot(1).y < ui::homeNavSlot(2).y);
     CHECK(ui::homeNavSlot(2).y < ui::homeNavSlot(3).y);
-    CHECK(ui::homeNavSlot(2, true).w == 0 && ui::homeNavSlot(3, true).w == 0);
+    CHECK(ui::homeNavSlot(4, true).w > 0 && ui::homeNavSlot(5, true).w > 0);
+    CHECK(ui::homeNavSlot(ui::kRailCount).w == 0);
     CHECK(ui::dashboardFilterRect(0).x < ui::dashboardFilterRect(1).x);
     CHECK(ui::dashboardFilterRect(1).x < ui::dashboardFilterRect(2).x);
 

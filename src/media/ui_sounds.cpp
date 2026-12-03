@@ -3,11 +3,15 @@
 #include "media/ui_sounds.h"
 
 #include "media/audio_queue.h"
+#include "platform/platform.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <numbers>
+#include <string>
+#include <vector>
 
 namespace xc::media {
 namespace {
@@ -49,6 +53,29 @@ std::array<float, kConfirmFrames * 2> makeConfirmTone() {
     return samples;
 }
 
+std::vector<float> loadNavigateSample() {
+    const std::string path = platform::assetDir() + "/audio/ui_navigation.f32le";
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file) return {};
+    if (std::fseek(file, 0, SEEK_END) != 0) {
+        std::fclose(file);
+        return {};
+    }
+    const long byteCount = std::ftell(file);
+    if (byteCount <= 0 || byteCount % static_cast<long>(sizeof(float) * 2) != 0 ||
+        std::fseek(file, 0, SEEK_SET) != 0) {
+        std::fclose(file);
+        return {};
+    }
+    std::vector<float> samples(static_cast<size_t>(byteCount) / sizeof(float));
+    const size_t read = std::fread(samples.data(), sizeof(float), samples.size(), file);
+    std::fclose(file);
+    if (read != samples.size()) return {};
+    for (float sample : samples)
+        if (!std::isfinite(sample) || std::abs(sample) > 1.0f) return {};
+    return samples;
+}
+
 }  // namespace
 
 void playUiSound(UiSound sound) {
@@ -57,7 +84,10 @@ void playUiSound(UiSound sound) {
     if (sound == UiSound::Confirm) {
         audioQueue().mixAtFront(confirm.data(), kConfirmFrames);
     } else {
-        audioQueue().mixAtFront(navigate.data(), kNavigateFrames);
+        static const auto suppliedNavigate = loadNavigateSample();
+        const float* samples = suppliedNavigate.empty() ? navigate.data() : suppliedNavigate.data();
+        const size_t frames = suppliedNavigate.empty() ? kNavigateFrames : suppliedNavigate.size() / 2;
+        audioQueue().mixAtFront(samples, frames);
     }
 }
 
