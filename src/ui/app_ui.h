@@ -567,7 +567,9 @@ private:
     void drawSignIn(Canvas& c, uint64_t nowMs);
     void drawHome(Canvas& c, uint64_t nowMs);
     void drawDashboardHome(Canvas& c, uint64_t nowMs);
+    void drawDashboardLanding(Canvas& c, uint64_t nowMs);
     void drawTabs(Canvas& c);
+    void activateTopNav(int slot, UiEvent& ev);
     void drawConsoles(Canvas& c, uint64_t nowMs);
     void drawLibrary(Canvas& c, uint64_t nowMs);
     void drawSearch(Canvas& c, uint64_t nowMs);
@@ -615,8 +617,11 @@ private:
     std::vector<std::string> poolGenres() const;  // the genres of the tab's games, most common first
     bool anyFilter() const;
     void handleHome(const NavInput& in, UiEvent& ev);
-    // The header's round buttons (tabs, search, settings): opened by pad, keys or click.
+    // The header's navigation items (pages, search, account, settings).
     void activateNav(int i, UiEvent& ev);
+    // The Home page's two horizontal shelves (Favorites and My Library).
+    const GameTile* homeShelfTile(int shelf, int index) const;
+    void retargetHomeShelf();
     void handleSearchKeys(const NavInput& in);
     // The x of the middle of each item on a row of the search keyboard
     // (letters, wide keys, the two rows of filters), as drawn: up / down
@@ -717,6 +722,10 @@ private:
     int dashboardToolbarFocus_ = -1;
     bool sidebarCollapsed_ = false;
     std::vector<GameTile> dashboardTiles_;
+    std::vector<GameTile> homeFavorites_;
+    int homeShelfFocus_ = 0;
+    int homeCardFocus_[2] = {0, 0};
+    Anim homeRowScroll_[2];
     Anim dashboardScroll_;
     std::vector<ConsoleTile> consoles_;
     bool allow1440_ = false;

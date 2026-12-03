@@ -1053,18 +1053,16 @@ static void testStreamMenu() {
     CHECK(xc::ui::kHomeContentX >= xc::ui::kHomeSidebarX + xc::ui::kHomeSidebarW);
     CHECK(xc::ui::kHomeTileY == xc::ui::kRowTop + 48);
     CHECK(xc::ui::kHomeAvatarY + xc::ui::kHomeAvatarSize < xc::ui::kHomeTileY);
-    const auto searchAction = xc::ui::homeTopActionRect(0);
-    const auto settingsAction = xc::ui::homeTopActionRect(1);
-    CHECK(searchAction.x >= xc::ui::kHomeContentX);
-    CHECK(searchAction.x + searchAction.w <= settingsAction.x);
-    CHECK(settingsAction.x + settingsAction.w <= xc::ui::kW);
+    CHECK(xc::ui::homeNavSlot(4).x > xc::ui::homeNavSlot(3).x);
+    CHECK(xc::ui::homeNavSlot(5).x > xc::ui::homeNavSlot(4).x);
     for (int i = 0; i < xc::ui::kNavCount; ++i) {
         const auto slot = xc::ui::homeNavSlot(i);
-        CHECK(slot.x >= xc::ui::kHomeSidebarX);
-        CHECK(slot.x + slot.w <= xc::ui::kHomeSidebarX + xc::ui::kHomeSidebarW);
+        CHECK(slot.x >= xc::ui::kHomeNavPill.x);
+        CHECK(slot.x + slot.w <= xc::ui::kHomeNavPill.x + xc::ui::kHomeNavPill.w);
+        CHECK(slot.y == xc::ui::homeNavSlot(0).y);
     }
     for (int i = 1; i < xc::ui::kNavCount; ++i)
-        CHECK(xc::ui::homeNavSlot(i - 1).y + xc::ui::homeNavSlot(i - 1).h <= xc::ui::homeNavSlot(i).y);
+        CHECK(xc::ui::homeNavSlot(i - 1).x + xc::ui::homeNavSlot(i - 1).w <= xc::ui::homeNavSlot(i).x);
     auto press = [&](void (*set)(xc::ui::NavInput&)) {
         xc::ui::NavInput n;
         set(n);
@@ -5485,10 +5483,11 @@ static void testDesktopMouseNav() {
         CHECK(uiApp.screen() == ui::Screen::Home);
     }
 
-    // The profile shortcut opens the left guide; its Settings row and top
-    // Settings icon both lead to the existing Settings screen.
+    // The account avatar and Settings shortcuts in the redesigned top bar
+    // continue to use the established account manager and Settings routes.
     {
-        uiApp.onMouseDown(static_cast<float>(ui::kHomeContentX + 16), 60.0f, 1);
+        const ui::NavSlot account = ui::homeNavSlot(5);
+        uiApp.onMouseDown(account.x + account.w / 2.0f, account.y + account.h / 2.0f, 1);
         CHECK(uiApp.screen() == ui::Screen::Home);
         const ui::Rect panel = ui::accountMenuPanel(0);
         const ui::Rect settingsRow = ui::accountMenuRow(panel, 1);
@@ -8063,9 +8062,9 @@ void testPhase1BugFixesAndPhase2Optimizations() {
     // targets, including account switching and Settings.
     CHECK(ui::kNavCount == 4);
     CHECK(ui::kRailCount == 6);
-    CHECK(ui::homeNavSlot(0).y < ui::homeNavSlot(1).y);
-    CHECK(ui::homeNavSlot(1).y < ui::homeNavSlot(2).y);
-    CHECK(ui::homeNavSlot(2).y < ui::homeNavSlot(3).y);
+    CHECK(ui::homeNavSlot(0).x < ui::homeNavSlot(1).x);
+    CHECK(ui::homeNavSlot(1).x < ui::homeNavSlot(2).x);
+    CHECK(ui::homeNavSlot(2).x < ui::homeNavSlot(3).x);
     CHECK(ui::homeNavSlot(4, true).w > 0 && ui::homeNavSlot(5, true).w > 0);
     CHECK(ui::homeNavSlot(ui::kRailCount).w == 0);
     CHECK(ui::dashboardFilterRect(0).x < ui::dashboardFilterRect(1).x);

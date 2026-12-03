@@ -49,6 +49,7 @@ constexpr int kHomeSidebarW = 68;   // slim icon-only rail (#141619)
 constexpr int kOtherSidebarW = 260;
 constexpr int kHomeSidebarX = 0;
 constexpr int kHomeContentX = 96;
+constexpr Rect kHomeNavPill{490, 24, 930, 64};
 constexpr int kLibraryCols = 5;
 constexpr int kDashboardCard = 288, kDashboardCardGap = 18;
 constexpr int kHomeAvatarSize = 64, kHomeAvatarY = 4;
@@ -98,7 +99,10 @@ constexpr int kRailPitch = 68;
 constexpr int kRailTopY = 108;
 inline NavSlot homeNavSlot(int i, bool /*collapsed*/ = false) {
     if (i < 0 || i >= kRailCount) return {0, 0, 0, 0};
-    return {(kHomeSidebarW - kRailIcon) / 2, kRailTopY + i * kRailPitch, kRailIcon, kRailIcon};
+    constexpr NavSlot slots[kRailCount] = {
+        {504, 30, 148, 52}, {652, 30, 148, 52}, {800, 30, 148, 52},
+        {948, 30, 160, 52}, {1360, 28, 56, 56}, {1480, 24, 68, 68}};
+    return slots[i];
 }
 inline int homeActiveRail(Tab tab, bool searching, bool accountOpen) {
     if (searching) return 3;
@@ -126,10 +130,10 @@ inline NavSlot homeSettingsSlot(bool collapsed = false) {
     return homeNavSlot(5);
 }
 inline Rect homeCollapseRect(bool /*collapsed*/ = false) { return {0, 0, 0, 0}; }
-inline Rect dashboardSearchRect() { return {kHomeContentX + 78, 24, 400, 56}; }
+inline Rect dashboardSearchRect() { return {1360, 28, 56, 56}; }
 inline Rect dashboardSupportRect() { return {kHomeContentX + 650, 24, 220, 56}; }  // unused by the redesigned top bar; kept for ABI/source stability
 inline Rect dashboardControllerRect() { return {kW - 390, 24, 48, 48}; }  // compact controller-status glyph, left of the account pill
-inline Rect dashboardAccountRect() { return {kW - 326, 16, 300, 68}; }
+inline Rect dashboardAccountRect() { return {1480, 24, 68, 68}; }
 inline Rect dashboardTabRect(int index) { return {kHomeContentX + 22 + index * 205, 146, 188, 58}; }
 inline Rect dashboardFilterRect(int index) { return {kHomeContentX + 22 + index * 158, 228, 144, 44}; }
 inline Rect dashboardTileRect(int index, int scroll, bool libraryPage = true) {
@@ -142,6 +146,9 @@ inline Rect dashboardTileRect(int index, int scroll, bool libraryPage = true) {
 }
 inline int dashboardRowsVisibleTop(bool libraryPage) { return libraryPage ? 378 : 206; }
 constexpr int kDashboardBottom = kH - 88;
+constexpr int kLandingCardW = 256, kLandingCardH = 144, kLandingCardPitch = 280;
+constexpr int kLandingFavoritesY = 592, kLandingLibraryY = 840;
+inline Rect landingPlayRect() { return {64, 406, 292, 60}; }
 constexpr int kAccountMenuMaxRows = 6;
 constexpr int kAccountMenuRowPitch = 76;
 inline int accountMenuItemCount(int accounts) { return accounts + 1 + (accounts > 0 ? 1 : 0) + 1; }

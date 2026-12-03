@@ -176,37 +176,23 @@ void drawNavIcon(Canvas& c, int kind, float cx, float cy, Color col) {
 
 void AppUi::drawTopBar(Canvas& c) {
     if (screen_ == Screen::Home && !searching_) {
-        c.fillRect({0, 0, kW, 98}, rgba(7, 10, 16, 100));
-        const Rect back{kHomeContentX + 2, 24, 52, 56};
-        c.fillRect(back, rgba(255, 255, 255, 22), 18);
-        c.line(back.x + 31.0f, back.y + 17.0f, back.x + 20.0f, back.y + 28.0f, 2.8f, kWhite);
-        c.line(back.x + 20.0f, back.y + 28.0f, back.x + 31.0f, back.y + 39.0f, 2.8f, kWhite);
-        c.line(back.x + 21.0f, back.y + 28.0f, back.x + 39.0f, back.y + 28.0f, 2.8f, kWhite);
+        c.fillRect({0, 0, kW, 112}, rgba(8, 10, 16, 92));
+        drawLogo(c, 76.0f, 54.0f, 24.0f);
+        fonts_.bold.draw(c, "PBOX", 112, 37, 26, kWhite);
+        fonts_.regular.draw(c, "CLOUD GAMING", 113, 64, 11, rgba(190, 204, 215, 210));
 
-        Rect search = dashboardSearchRect();
-        c.fillRect(search, rgba(255, 255, 255, 24), search.h / 2);
-        c.strokeRect(search, rgba(255, 255, 255, 34), 1, search.h / 2);
-        drawNavIcon(c, 3, search.x + 28.0f, search.y + search.h / 2.0f, kGray);
-        fonts_.regular.draw(c, "Search for games, people, an...", search.x + 55, search.y + 18, 19, kGray);
-
-        // Compact controller-status glyph, just left of the account pill.
-        int connected = 0;
-        for (const auto& pad : pads_) if (pad.connected) ++connected;
-        Rect status = dashboardControllerRect();
-        c.fillRect(status, rgba(255, 255, 255, 18), status.h / 2);
-        drawNavIcon(c, 2, status.x + status.w / 2.0f, status.y + status.h / 2.0f, kGray);
-        c.fillCircle(status.x + status.w - 9.0f, status.y + 9.0f, 4.0f, connected ? kGreen : rgba(220, 160, 70));
-
-        Rect account = dashboardAccountRect();
-        c.fillRect(account, rgba(255, 255, 255, 20), 18);
-        const int avatarSize = 48, avatarX = account.x + 12, avatarY = account.y + 10;
-        if (auto pic = images_.get(gamerpicUrl_, avatarSize, avatarSize)) c.drawImage(*pic, avatarX, avatarY, 255, -1);
-        else c.fillCircle(avatarX + avatarSize / 2.0f, avatarY + avatarSize / 2.0f, avatarSize / 2.0f, kPanel);
-        const int nameX = avatarX + avatarSize + 12;
-        fonts_.semibold.draw(c, gamertag_.empty() ? "PBOX Player" : fonts_.semibold.fit(gamertag_, 20, 172), nameX, account.y + 11, 20, kWhite);
-        std::string scoreLine = gamerscore_.empty() ? "PBOX account" : gamerscore_ + " gamerscore";
-        if (!subscription_.empty()) scoreLine += "  ·  " + subscription_;
-        fonts_.regular.draw(c, fonts_.regular.fit(scoreLine, 14, account.w - 82), nameX, account.y + 38, 14, kDim);
+        const NavSlot account = homeNavSlot(5);
+        const float cx = account.x + account.w / 2.0f, cy = account.y + account.h / 2.0f;
+        c.fillCircle(cx, cy, 35.0f, rgba(255, 255, 255, 20));
+        if (auto pic = images_.get(gamerpicUrl_, 58, 58))
+            c.drawImage(*pic, static_cast<int>(cx - 29), static_cast<int>(cy - 29), 255, -1);
+        else {
+            c.fillCircle(cx, cy, 28.0f, kPanel);
+            fonts_.bold.draw(c, "P", static_cast<int>(cx - 8), static_cast<int>(cy - 13), 26, kGreen);
+        }
+        c.strokeCircle(cx, cy, 32.0f, navFocus_ == 5 ? 3.0f : 2.0f,
+                       navFocus_ == 5 ? rgba(155, 255, 190) : rgba(255, 255, 255, 96));
+        c.fillCircle(cx + 21.0f, cy + 22.0f, 5.0f, kGreen);
         return;
     }
     // The player at the left, as the Xbox dashboard shows them: picture, name,
@@ -257,25 +243,12 @@ void AppUi::drawTopBar(Canvas& c) {
         }
     }
 
-    const bool showHomeActions = screen_ == Screen::Home && !searching_ && !accountManagerOpen_ &&
-                                 !startupAccountChooser_;
-    // Compact top actions mirror the dashboard reference and reuse the existing
-    // search/settings routes; their hit rectangles are shared with app_ui_input.
-    if (showHomeActions) {
-        for (int i = 0; i < 2; ++i) {
-            const Rect r = homeTopActionRect(i);
-            c.fillRect(r, rgba(255, 255, 255, 24), r.w / 2);
-            c.strokeRect(r, rgba(255, 255, 255, 62), 1, r.w / 2);
-            drawNavIcon(c, i == 0 ? 3 : 5, r.x + r.w / 2.0f, r.y + r.h / 2.0f,
-                        rgba(235, 241, 248));
-        }
-    }
-
-    // Keep the clock aligned with the compact header controls.
+    // Search and Settings live in the primary top bar; keep the clock here
+    // without duplicating controls at the far right.
     const std::string clock = clockText();
     constexpr int kClockPx = 28;
     const int cw = fonts_.semibold.measure(clock, kClockPx);
-    const int cxr = showHomeActions ? homeTopActionRect(0).x - 20 - cw : kW - kMargin - cw;
+    const int cxr = kW - kMargin - cw;
     fonts_.semibold.draw(c, clock, cxr, fonts_.semibold.centeredY(50, 36, kClockPx), kClockPx, kWhite);
     if (playtimeUnlimited_ || playtimeRemaining_ >= 0) drawCloudTime(c, std::min(cxr - 40, kW - kMargin - 250), 96);
 }
@@ -630,23 +603,27 @@ void AppUi::drawSignIn(Canvas& c, uint64_t nowMs) {
 
 void AppUi::drawTabs(Canvas& c) {
     if (screen_ == Screen::Home) {
-        // Slim icon-only rail from the supplied UI design; account/PIN screens
-        // and the other screen renderers remain in the current implementation.
-        c.fillRect({0, 0, kHomeSidebarW, kH}, rgba(20, 22, 25, 255));
-        c.fillRect({kHomeSidebarW - 1, 0, 1, kH}, rgba(255, 255, 255, 16));
-        drawLogo(c, kHomeSidebarW / 2.0f, 40.0f, 18.0f);
-        c.fillRect({10, 72, kHomeSidebarW - 20, 1}, rgba(255, 255, 255, 22));
-        const int active = homeActiveRail(tab_, searching_, accountManagerOpen_);
-        constexpr int icons[kRailCount] = {0, 1, 2, 3, 4, 5};
-        for (int i = 0; i < kRailCount; ++i) {
+        c.fillRect(kHomeNavPill, rgba(18, 20, 25, 212), kHomeNavPill.h / 2);
+        c.strokeRect(kHomeNavPill, rgba(255, 255, 255, 66), 2, kHomeNavPill.h / 2);
+        const char* labels[4] = {"HOME", "GAMES", "LIBRARY", "SETTINGS"};
+        const int active = dashboardPage_ == 0 ? 0 : dashboardPage_ == -1 ? 1 : dashboardPage_ == 1 ? 2 : -1;
+        for (int i = 0; i < 4; ++i) {
             const NavSlot slot = homeNavSlot(i);
             const bool selected = i == active;
             const bool focused = navFocus_ == i;
-            if (selected) c.fillRect({slot.x, slot.y, slot.w, slot.h}, rgba(16, 124, 16, 255), 10);
-            if (focused) c.strokeRect({slot.x, slot.y, slot.w, slot.h}, rgba(255, 255, 255, selected ? 210 : 130), 2, 10);
-            drawNavIcon(c, icons[i], slot.x + slot.w / 2.0f, slot.y + slot.h / 2.0f,
-                        selected || focused ? kWhite : rgba(176, 184, 196, 220));
+            if (selected) c.fillRect({slot.x, slot.y, slot.w, slot.h}, rgba(36, 66, 48, 232), slot.h / 2);
+            if (focused) c.strokeRect({slot.x, slot.y, slot.w, slot.h}, rgba(191, 255, 182, 225), 2, slot.h / 2);
+            const int px = i == 3 ? 18 : 20;
+            const int tw = fonts_.semibold.measure(labels[i], px);
+            fonts_.semibold.draw(c, labels[i], slot.x + (slot.w - tw) / 2,
+                                 fonts_.semibold.centeredY(slot.y, slot.h, px), px,
+                                 selected ? rgba(185, 255, 60) : rgba(225, 231, 239, 235));
+            if (selected) c.fillRect({slot.x + 22, slot.y + slot.h - 3, slot.w - 44, 3}, rgba(185, 255, 60), 2);
         }
+        const NavSlot search = homeNavSlot(4);
+        if (navFocus_ == 4) c.fillRect({search.x, search.y, search.w, search.h}, rgba(255, 255, 255, 25), search.h / 2);
+        drawNavIcon(c, 3, search.x + search.w / 2.0f, search.y + search.h / 2.0f,
+                    navFocus_ == 4 ? kWhite : rgba(224, 231, 238, 235));
         return;
     }
     // A narrow full-height navy rail, as in the reference dashboard.
@@ -1255,7 +1232,94 @@ void AppUi::drawConsoles(Canvas& c, uint64_t nowMs) {
     drawToast(c, nowMs);
 }
 
+void AppUi::drawDashboardLanding(Canvas& c, uint64_t nowMs) {
+    const GameTile* focus = focusedTile();
+    c.clear(kBg);
+    if (focus && !focus->heroUrl.empty()) drawHero(c, nowMs, focus->heroUrl, false);
+    else drawBackground(c);
+    c.gradientH({0, 0, 1060, kH}, rgba(4, 7, 11, 238), rgba(4, 7, 11, 0));
+    c.gradientV({0, 420, kW, kH - 420}, rgba(7, 10, 15, 0), rgba(7, 10, 15, 245));
+    c.fillRect({0, 520, kW, kH - 520}, rgba(9, 12, 18, 224));
+
+    if (focus) {
+        fonts_.semibold.draw(c, "FEATURED GAME", 64, 170, 16, rgba(185, 255, 60));
+        auto title = fonts_.bold.wrap(focus->name, 48, 680, 2);
+        int titleY = 210;
+        for (const auto& line : title) {
+            fonts_.bold.draw(c, line, 64, titleY, 48, kWhite);
+            titleY += 58;
+        }
+        std::string description = focus->description;
+        if (description.empty() && !focus->productId.empty()) {
+            auto it = detailInfo_.find(focus->productId);
+            if (it != detailInfo_.end()) description = it->second.description;
+        }
+        if (description.empty()) description = "Discover your next cloud gaming adventure.";
+        int descY = titleY + 10;
+        for (const auto& line : fonts_.regular.wrap(description, 21, 620, 2)) {
+            fonts_.regular.draw(c, line, 66, descY, 21, rgba(235, 239, 245, 238));
+            descY += 28;
+        }
+        const Rect play = landingPlayRect();
+        c.fillRect({play.x - 8, play.y - 7, play.w + 16, play.h + 14}, rgba(128, 255, 0, 45), 22);
+        c.fillRect(play, rgba(128, 255, 0), 16);
+        c.line(play.x + 28.0f, play.y + 20.0f, play.x + 28.0f, play.y + 40.0f, 2.5f, rgba(16, 24, 12));
+        c.line(play.x + 28.0f, play.y + 20.0f, play.x + 43.0f, play.y + 30.0f, 2.5f, rgba(16, 24, 12));
+        c.line(play.x + 43.0f, play.y + 30.0f, play.x + 28.0f, play.y + 40.0f, 2.5f, rgba(16, 24, 12));
+        fonts_.bold.draw(c, "PLAY NOW", play.x + 60, fonts_.bold.centeredY(play.y, play.h, 20), 20, rgba(15, 24, 10));
+    } else {
+        fonts_.semibold.draw(c, "WELCOME TO PBOX", 64, 220, 18, rgba(185, 255, 60));
+        fonts_.bold.draw(c, "Your games, ready to play", 64, 258, 40, kWhite);
+        fonts_.regular.draw(c, "Sign in to load your cloud game library.", 66, 316, 22, kGray);
+    }
+
+    fonts_.bold.draw(c, "MY FAVORITES", 64, 548, 22, kWhite);
+    fonts_.regular.draw(c, std::to_string(homeFavorites_.size()), 230, 552, 16, kDim);
+    fonts_.semibold.draw(c, "SEE ALL", kW - 142, 552, 15, kDim);
+    fonts_.bold.draw(c, "MY LIBRARY", 64, 797, 22, kWhite);
+    fonts_.regular.draw(c, std::to_string(dashboardTiles_.size()), 198, 801, 16, kDim);
+    fonts_.semibold.draw(c, "SEE ALL", kW - 142, 801, 15, kDim);
+
+    c.setClip({52, 580, kW - 88, kH - 660});
+    auto drawShelf = [&](int shelf, const std::vector<GameTile>& games, int y) {
+        if (games.empty()) return;
+        const int scroll = static_cast<int>(std::lround(homeRowScroll_[shelf].value));
+        const int first = std::max(0, scroll / kLandingCardPitch - 1);
+        for (size_t i = static_cast<size_t>(first); i < games.size(); ++i) {
+            const int x = 64 + static_cast<int>(i) * kLandingCardPitch - scroll;
+            if (x > kW) break;
+            if (x + kLandingCardW < 48) continue;
+            const bool selected = homeShelfFocus_ == shelf && homeCardFocus_[shelf] == static_cast<int>(i);
+            const auto& game = games[i];
+            drawHomeTile(c, game, x, y, kLandingCardW, kLandingCardH, selected, false,
+                         game.gamePassIncluded || game.gamePassCatalogMember);
+        }
+    };
+    drawShelf(0, homeFavorites_, kLandingFavoritesY);
+    drawShelf(1, dashboardTiles_, kLandingLibraryY);
+    c.clearClip();
+
+    if (homeFavorites_.empty()) {
+        fonts_.regular.draw(c, "Favorite a game from its details page to pin it here.", 66, 612, 17, kDim);
+    }
+    if (dashboardTiles_.empty()) {
+        if (!ownedKnown_) drawSpinner(c, 90.0f, 890.0f, 17.0f, nowMs);
+        fonts_.regular.draw(c, ownedKnown_ ? "Your library is empty." : tr(Str::LoadingGames), 120, 881, 17, kDim);
+    }
+
+    drawTopBar(c);
+    drawTabs(c);
+    drawLoadingBar(c, 64, 108, 360, nowMs);
+    c.gradientV({0, kH - 86, kW, 18}, rgba(9, 12, 18, 0), rgba(9, 12, 18, 255));
+    c.fillRect({0, kH - 68, kW, 68}, rgba(9, 12, 18, 248));
+    drawHints(c, {{kIconCross, tr(Str::Select)}, {kIconTriangle, tr(Str::TabSearch)},
+                  {kIconL1R1, "Switch section"}, {kIconOptions, tr(Str::Settings)}});
+    drawPads(c);
+    drawToast(c, nowMs);
+}
+
 void AppUi::drawDashboardHome(Canvas& c, uint64_t nowMs) {
+    if (dashboardPage_ == 0) return drawDashboardLanding(c, nowMs);
     c.clear(kBg);
     const GameTile* focus = focusedTile();
     std::string hero = focus ? focus->heroUrl : std::string();
@@ -2295,6 +2359,7 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
     animating_ |= gridScroll_.step(dt);
     animating_ |= resultScroll_.step(dt);
     animating_ |= dashboardScroll_.step(dt);
+    for (auto& a : homeRowScroll_) animating_ |= a.step(dt);
     dirty_ = false;
     switch (screen_) {
         case Screen::Splash: drawSplash(c, nowMs); break;

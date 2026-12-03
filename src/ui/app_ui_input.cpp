@@ -274,20 +274,52 @@ void AppUi::activateNav(int i, UiEvent& ev) {
     }
 }
 
+void AppUi::activateTopNav(int slot, UiEvent& ev) {
+    homeCycleIndex_ = slot;
+    navFocus_ = -1;
+    if (slot == 0) {
+        screen_ = Screen::Home;
+        searching_ = false;
+        accountManagerOpen_ = false;
+        dashboardPage_ = 0;
+        tab_ = Tab::GamePass;
+        rebuildDashboardTiles(false);
+        homeShelfFocus_ = homeFavorites_.empty() ? 1 : 0;
+        homeCardFocus_[0] = homeCardFocus_[1] = 0;
+        retargetHomeShelf();
+        dirty_ = true;
+    } else if (slot == 1) {
+        screen_ = Screen::Home;
+        searching_ = false;
+        accountManagerOpen_ = false;
+        dashboardPage_ = -1;
+        tab_ = Tab::GamePass;
+        dirty_ = true;
+    } else if (slot == 2) {
+        screen_ = Screen::Home;
+        searching_ = false;
+        accountManagerOpen_ = false;
+        dashboardPage_ = 1;
+        tab_ = Tab::Library;
+        rebuildDashboardTiles(false);
+        dirty_ = true;
+    } else if (slot == 3) {
+        activateNav(9, ev);
+    } else if (slot == 4) {
+        activateNav(5, ev);
+    } else if (slot == 5) {
+        openAccountManager();
+    }
+}
+
 void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     // Caller holds mutex_.
     if (in.nowMs && (in.up || in.down || in.left || in.right || in.scrollRows || in.scrollCards))
         lastHomeNavigationMs_ = in.nowMs;
-    if ((in.l1 || in.r1) && !startupAccountChooser_) {
-        const int current = navFocus_ == kNavAccountFocus ? 6 : navFocus_ == kNavSettingsFocus ? 7
-                           : navFocus_ == 2 ? 4 : navFocus_ == 3 ? 5
-                           : navFocus_ >= 0 ? navFocus_ : homeCycleIndex_;
-        const int next = (current + (in.r1 ? 1 : kNavCycleCount - 1)) % kNavCycleCount;
-        accountManagerOpen_ = false;
-        removeAccountConfirmOpen_ = false;
-        searching_ = false;
-        searchOnKeys_ = true;
-        activateNav(next, ev);
+    if ((in.l1 || in.r1) && !startupAccountChooser_ && !accountManagerOpen_ && !searching_) {
+        const int current = dashboardPage_ == 0 ? 0 : dashboardPage_ == -1 ? 1 : dashboardPage_ == 1 ? 2 : 3;
+        const int next = (current + (in.r1 ? 1 : 3)) % 4;
+        activateTopNav(next, ev);
         dirty_ = true;
         return;
     }
@@ -335,6 +367,21 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
         dirty_ = true;
         return;
     }
+    // Keep the controller Options shortcut reachable from the new Home
+    // landing page before its shelf-navigation branch consumes the input.
+    if (in.options) {
+        homeCycleIndex_ = 5;
+        screen_ = Screen::Settings;
+        settingsRow_ = 1;
+        settingsSidebarFocus_ = false;
+        settingsGridScrollRow_ = 0;
+        settingsFromError_ = false;
+        settingsCountry_ = settings_.loginCountry;
+        dropdownOpen_ = false;
+        filterList_ = -1;
+        dirty_ = true;
+        return;
+    }
     if ((in.scrollRows || in.scrollCards) && !(searching_ && searchOnKeys_)) {
         // Smooth scrolling: the rows and cards it moved by since the last
         // pass, one step at a time (the view glides after the focus).
@@ -357,19 +404,6 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     }
     if (in.l3 && !searching_) {
         ev.action = Action::RefreshLibrary;
-        return;
-    }
-    if (in.options) {
-        homeCycleIndex_ = 5;
-        screen_ = Screen::Settings;
-        settingsRow_ = 1;
-        settingsSidebarFocus_ = false;
-        settingsGridScrollRow_ = 0;
-        settingsFromError_ = false;
-        settingsCountry_ = settings_.loginCountry;
-        dropdownOpen_ = false;
-        filterList_ = -1;
-        dirty_ = true;
         return;
     }
     if (in.triangle && !searching_ && tab_ != Tab::Consoles) {  // search this tab
@@ -417,14 +451,46 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     // The six icon-rail destinations; account selection continues through the
     // existing account manager, where the current PIN checks remain enforced.
     if (navFocus_ >= 0) {
-        if (in.up && navFocus_ > 0) {
+        if (in.left && navFocus_ > 0) {
             --navFocus_;
-        } else if (in.down && navFocus_ < kRailCount - 1) {
+        } else if (in.right && navFocus_ < kRailCount - 1) {
             ++navFocus_;
-        } else if (in.right || in.back) {
+        } else if (in.down || in.back) {
             navFocus_ = -1;
         } else if (in.accept) {
-            activateNav(railActivateArg(navFocus_), ev);
+            activateTopNav(navFocus_, ev);
+        }
+        dirty_ = true;
+        return;
+    }
+    if (dashboardPage_ == 0 && !searching_) {
+        auto shelfSize = [&](int shelf) {
+            return shelf == 0 ? static_cast<int>(homeFavorites_.size()) : static_cast<int>(dashboardTiles_.size());
+        };
+        if (in.up) {
+            if (homeShelfFocus_ == 1 && !homeFavorites_.empty()) {
+                homeShelfFocus_ = 0;
+            } else {
+                navFocus_ = 0;
+                homeCycleIndex_ = 0;
+            }
+        } else if (in.down) {
+            if (homeShelfFocus_ == 0 && !dashboardTiles_.empty()) homeShelfFocus_ = 1;
+        } else if (in.left || in.right) {
+            const int count = shelfSize(homeShelfFocus_);
+            if (count > 0) {
+                const int step = in.right ? 1 : -1;
+                homeCardFocus_[homeShelfFocus_] = std::clamp(homeCardFocus_[homeShelfFocus_] + step, 0, count - 1);
+                retargetHomeShelf();
+            }
+        } else if (in.r3) {
+            librarySort_ = static_cast<LibrarySort>((static_cast<int>(librarySort_) + 1) % static_cast<int>(LibrarySort::Count));
+            rebuildDashboardTiles(true);
+            prefsEvent(ev);
+        } else if (in.accept) {
+            if (const GameTile* tile = homeShelfTile(homeShelfFocus_, homeCardFocus_[homeShelfFocus_])) openDetails(*tile);
+        } else if (in.square) {
+            if (const GameTile* tile = homeShelfTile(homeShelfFocus_, homeCardFocus_[homeShelfFocus_])) toggleHidden(*tile, ev);
         }
         dirty_ = true;
         return;
@@ -1117,6 +1183,39 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
         auto contains = [&](const Rect& r) {
             return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
         };
+        for (int i = 0; i < kRailCount; ++i) {
+            const NavSlot slot = homeNavSlot(i);
+            if (contains({slot.x, slot.y, slot.w, slot.h})) {
+                activateTopNav(i, ev);
+                return ev;
+            }
+        }
+        if (dashboardPage_ == 0) {
+            if (contains(landingPlayRect())) {
+                if (const GameTile* tile = homeShelfTile(homeShelfFocus_, homeCardFocus_[homeShelfFocus_])) openDetails(*tile);
+                dirty_ = true;
+                return ev;
+            }
+            int shelf = y >= kLandingFavoritesY && y < kLandingFavoritesY + kLandingCardH ? 0
+                        : y >= kLandingLibraryY && y < kLandingLibraryY + kLandingCardH ? 1 : -1;
+            if (shelf >= 0 && x >= 52 && x < kW - 36) {
+                const auto& games = shelf == 0 ? homeFavorites_ : dashboardTiles_;
+                const int scroll = static_cast<int>(std::lround(homeRowScroll_[shelf].value));
+                const int index = (static_cast<int>(x) - 64 + scroll) / kLandingCardPitch;
+                if (index >= 0 && index < static_cast<int>(games.size())) {
+                    const int cardX = 64 + index * kLandingCardPitch - scroll;
+                    if (x >= cardX && x < cardX + kLandingCardW) {
+                        homeShelfFocus_ = shelf;
+                        homeCardFocus_[shelf] = index;
+                        retargetHomeShelf();
+                        openDetails(games[static_cast<size_t>(index)]);
+                    }
+                }
+                dirty_ = true;
+                return ev;
+            }
+            return ev;
+        }
         const Rect back{kHomeContentX + 2, 24, 52, 56};
         if (contains(back)) {
             if (dashboardPage_ != 0) {
@@ -1199,41 +1298,12 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
         return ev;
     }
 
-    // The player's picture is a shortcut to the profile/account guide; Settings
-    // remains available from its own Home navigation slot.
-    if (screen_ == Screen::Home && !searching_) {
-        if (x >= kHomeContentX && x <= kHomeContentX + kHomeAvatarSize && y >= kHomeAvatarY &&
-            y <= kHomeAvatarY + kHomeAvatarSize) {
-            openAccountManager();
-            dirty_ = true;
-            return ev;
-        }
-    }
-
-    // The two compact header controls reuse the established search and
-    // settings routes; the sidebar remains the full controller-navigation path.
-    if (screen_ == Screen::Home && !searching_) {
-        const Rect searchAction = homeTopActionRect(0);
-        const Rect settingsAction = homeTopActionRect(1);
-        const auto contains = [&](const Rect& r) {
-            return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-        };
-        if (contains(searchAction)) {
-            activateNav(5, ev);
-            return ev;
-        }
-        if (contains(settingsAction)) {
-            activateNav(9, ev);
-            return ev;
-        }
-    }
-
-    // The six icons in the Home navigation rail.
+    // The top navigation remains available on the legacy Games shelf too.
     if (screen_ == Screen::Home && !searching_) {
         for (int i = 0; i < kRailCount; ++i) {
             const NavSlot n = homeNavSlot(i);
             if (x < n.x || x >= n.x + n.w || y < n.y || y >= n.y + n.h) continue;
-            activateNav(railActivateArg(i), ev);
+            activateTopNav(i, ev);
             return ev;
         }
     }
