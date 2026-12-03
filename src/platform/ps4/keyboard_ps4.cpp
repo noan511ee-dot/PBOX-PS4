@@ -6,6 +6,7 @@
 
 #include <orbis/ImeDialog.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -22,13 +23,39 @@ namespace xc::platform {
 
 namespace {
 
-static_assert(sizeof(wchar_t) == 4, "PS4 IME text buffers use 32-bit wchar_t");
+// The public OpenOrbis declaration uses wchar_t*, but this platform's IME
+// buffer is UTF-16LE (16-bit code units). wchar_t is 32 bits in our PS4
+// compiler target, so use an ABI-identical parameter mirror with char16_t*.
+struct ImeDialogSettingUtf16 {
+    uint32_t userId;
+    OrbisImeType type;
+    uint64_t supportedLanguages;
+    OrbisButtonLabel enterLabel;
+    OrbisInput inputMethod;
+    OrbisTextFilter filter;
+    uint32_t option;
+    uint32_t maxTextLength;
+    char16_t* inputTextBuffer;
+    float posx;
+    float posy;
+    OrbisHAlignment horizontalAlignment;
+    OrbisVAlignment verticalAlignment;
+    const char16_t* placeholder;
+    const char16_t* title;
+    int8_t reserved[16];
+};
+static_assert(sizeof(char16_t) == 2, "PS4 IME buffers use UTF-16 code units");
 static_assert(sizeof(OrbisImeDialogSetting) == 96, "Unexpected PS4 IME dialog ABI");
+static_assert(sizeof(ImeDialogSettingUtf16) == sizeof(OrbisImeDialogSetting), "IME parameter ABI mismatch");
+static_assert(offsetof(ImeDialogSettingUtf16, inputTextBuffer) == offsetof(OrbisImeDialogSetting, inputTextBuffer),
+              "IME input buffer ABI mismatch");
+static_assert(offsetof(ImeDialogSettingUtf16, title) == offsetof(OrbisImeDialogSetting, title),
+              "IME title ABI mismatch");
 
 int g_available = -1;
 bool g_open = false;
-std::wstring g_title;
-std::vector<wchar_t> g_buffer;
+std::u16string g_title;
+std::vector<char16_t> g_buffer;
 KeyboardKind g_kind = KeyboardKind::Text;
 
 void logTextEvidence(const std::string& text) {
@@ -68,27 +95,38 @@ bool openSystemKeyboard(const std::string& title, const std::string& text, size_
     }
 
     if (maxLength == 0 || maxLength > 2048) maxLength = 2048;
-    ime_text::utf8ToWide(title, g_title);
-    std::wstring initial;
-    ime_text::utf8ToWide(text, initial);
-    if (initial.size() > maxLength) initial.resize(maxLength);
+    ime_text::utf8ToUtf16(title, g_title);
+    std::u16string initial;
+    ime_text::utf8ToUtf16(text, initial);
+    if (initial.size() > maxLength) {
+        initial.resize(maxLength);
+        if (!initial.empty() && initial.back() >= 0xD800 && initial.back() <= 0xDBFF)
+            initial.pop_back();  // never leave a partial surrogate pair
+    }
 
-    g_buffer.assign(maxLength + 1, L'\0');
-    std::memcpy(g_buffer.data(), initial.data(), initial.size() * sizeof(wchar_t));
+    g_buffer.assign(maxLength + 1, u'\0');
+    std::memcpy(g_buffer.data(), initial.data(), initial.size() * sizeof(char16_t));
 
-    OrbisImeDialogSetting p{};
-    p.userId = user;
+    ImeDialogSettingUtf16 p{};
+    p.userId = static_cast<uint32_t>(user);
     p.supportedLanguages = 0;
     switch (kind) {
         case KeyboardKind::Text: p.type = ORBIS_TYPE_DEFAULT; break;
-        // Passwords for publisher accounts are usually Latin. Request the
-        // basic-Latin layout explicitly while retaining PS4's masked-entry flag.
-        case KeyboardKind::Password: p.type = ORBIS_TYPE_BASIC_LATIN; p.option = 0x4; break;
+        case KeyboardKind::Password:
+            p.type = ORBIS_TYPE_BASIC_LATIN;
+            p.option = 0x4 | 0x2;  // mask password; disable automatic capitalization
+            break;
         case KeyboardKind::Number: p.type = ORBIS_TYPE_NUMBER; break;
-        case KeyboardKind::Email: p.type = ORBIS_TYPE_MAIL; break;
-        case KeyboardKind::Url: p.type = ORBIS_TYPE_TYPE_URL; break;
+        case KeyboardKind::Email:
+            p.type = ORBIS_TYPE_MAIL;
+            p.option = 0x2;  // preserve the exact case typed in the address
+            break;
+        case KeyboardKind::Url:
+            p.type = ORBIS_TYPE_TYPE_URL;
+            p.option = 0x2;
+            break;
     }
-    p.maxTextLength = static_cast<uint32_t>(maxLength);
+    p.maxTextLength = static_cast<uint32_t>(maxLength);  // UTF-16 units, excluding NUL
     p.inputTextBuffer = g_buffer.data();
     p.posx = 1920 / 2.0f;
     p.posy = 1080 / 2.0f;
@@ -96,14 +134,15 @@ bool openSystemKeyboard(const std::string& title, const std::string& text, size_
     p.verticalAlignment = ORBIS_V_CENTER;
     p.title = g_title.c_str();
 
-    int rc = sceImeDialogInit(&p, nullptr);
+    const auto* abiParam = reinterpret_cast<const OrbisImeDialogSetting*>(&p);
+    int rc = sceImeDialogInit(abiParam, nullptr);
     if (rc != 0) {
         XC_LOGW("sceImeDialogInit failed (kind %d): 0x%08x", static_cast<int>(kind), static_cast<unsigned>(rc));
         return false;
     }
     g_open = true;
     g_kind = kind;
-    XC_LOGI("keyboard: opened (kind %d, max length %zu)", static_cast<int>(kind), maxLength);
+    XC_LOGI("keyboard: opened (kind %d, max length %zu UTF-16 units)", static_cast<int>(kind), maxLength);
     return true;
 }
 
@@ -119,7 +158,7 @@ KeyboardStatus pollSystemKeyboard(std::string& text) {
             status, static_cast<unsigned>(rc), res.endstatus);
     if (status != ORBIS_DIALOG_STATUS_STOPPED || rc != 0 || res.endstatus != ORBIS_DIALOG_OK)
         return KeyboardStatus::Cancelled;
-    ime_text::wideToUtf8(g_buffer.data(), text);
+    ime_text::utf16ToUtf8(g_buffer.data(), text);
     if (g_kind == KeyboardKind::Password)
         XC_LOGI("keyboard: accepted password input (content diagnostics suppressed)");
     else

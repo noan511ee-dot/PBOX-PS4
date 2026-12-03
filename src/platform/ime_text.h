@@ -8,7 +8,10 @@
 
 namespace xc::platform::ime_text {
 
-inline void utf8ToWide(const std::string& input, std::wstring& output) {
+// SceImeDialog text is a NUL-terminated UTF-16 buffer, even when the PS4
+// compiler's wchar_t is 32 bits. Keep the ABI-facing storage in char16_t and
+// convert at the UTF-8 protocol boundary.
+inline void utf8ToUtf16(const std::string& input, std::u16string& output) {
     output.clear();
     output.reserve(input.size());
     std::size_t i = 0;
@@ -49,17 +52,37 @@ inline void utf8ToWide(const std::string& input, std::wstring& output) {
             cp = 0xFFFD;
             length = 1;
         }
-        output.push_back(static_cast<wchar_t>(cp));
+        if (cp < 0x10000) {
+            output.push_back(static_cast<char16_t>(cp));
+        } else {
+            cp -= 0x10000;
+            output.push_back(static_cast<char16_t>(0xD800 + (cp >> 10)));
+            output.push_back(static_cast<char16_t>(0xDC00 + (cp & 0x3FF)));
+        }
         i += length;
     }
 }
 
-inline void wideToUtf8(const wchar_t* input, std::string& output) {
+inline void utf16ToUtf8(const char16_t* input, std::string& output) {
     output.clear();
     if (!input) return;
     for (std::size_t i = 0; input[i] != 0; ++i) {
-        uint32_t cp = static_cast<uint32_t>(input[i]);
-        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+        uint32_t cp = static_cast<uint16_t>(input[i]);
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            const uint32_t low = static_cast<uint16_t>(input[i + 1]);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                ++i;
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            cp = 0xFFFD;
+        }
+
+        // Dialogs should return a single-line field value. Do not let hidden
+        // control characters contaminate account names or credentials.
+        if (cp < 0x20 || cp == 0x7F) continue;
         if (cp < 0x80) {
             output.push_back(static_cast<char>(cp));
         } else if (cp < 0x800) {

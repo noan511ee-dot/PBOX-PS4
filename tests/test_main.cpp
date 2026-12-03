@@ -10329,35 +10329,39 @@ static void testStreamHealthAndImeText() {
     CHECK(!app::videoDecoderStalled(false, 0, 2000, 1500, 2000));
 
     const std::string input = "A\xC3\xA9\xD9\x85\xF0\x9F\x8E\xAE";
-    std::wstring wide;
-    platform::ime_text::utf8ToWide(input, wide);
-    CHECK(wide.size() == 4);
-    CHECK(static_cast<uint32_t>(wide[0]) == 'A');
-    CHECK(static_cast<uint32_t>(wide[1]) == 0xE9);
-    CHECK(static_cast<uint32_t>(wide[2]) == 0x645);
-    CHECK(static_cast<uint32_t>(wide[3]) == 0x1F3AE);
+    std::u16string utf16;
+    platform::ime_text::utf8ToUtf16(input, utf16);
+    CHECK(utf16.size() == 5);
+    CHECK(static_cast<uint16_t>(utf16[0]) == 'A');
+    CHECK(static_cast<uint16_t>(utf16[1]) == 0xE9);
+    CHECK(static_cast<uint16_t>(utf16[2]) == 0x645);
+    CHECK(static_cast<uint16_t>(utf16[3]) == 0xD83C);
+    CHECK(static_cast<uint16_t>(utf16[4]) == 0xDFAE);
     std::string roundTrip;
-    platform::ime_text::wideToUtf8(wide.c_str(), roundTrip);
+    platform::ime_text::utf16ToUtf8(utf16.c_str(), roundTrip);
     CHECK(roundTrip == input);
 
     const std::string asciiEmail = "alice@example.com_test-42";
-    std::wstring emailWide;
-    platform::ime_text::utf8ToWide(asciiEmail, emailWide);
-    platform::ime_text::wideToUtf8(emailWide.c_str(), roundTrip);
+    platform::ime_text::utf8ToUtf16(asciiEmail, utf16);
+    platform::ime_text::utf16ToUtf8(utf16.c_str(), roundTrip);
     CHECK(roundTrip == asciiEmail);
 
     const std::string punctuationEmail = "alice+tag@example.com_test-42?";
-    platform::ime_text::utf8ToWide(punctuationEmail, emailWide);
-    platform::ime_text::wideToUtf8(emailWide.c_str(), roundTrip);
+    platform::ime_text::utf8ToUtf16(punctuationEmail, utf16);
+    platform::ime_text::utf16ToUtf8(utf16.c_str(), roundTrip);
     CHECK(roundTrip == punctuationEmail);
+    const std::string mixedCaseEmail = "Alice+Tag_42-XY@example.com";
+    platform::ime_text::utf8ToUtf16(mixedCaseEmail, utf16);
+    platform::ime_text::utf16ToUtf8(utf16.c_str(), roundTrip);
+    CHECK(roundTrip == mixedCaseEmail);
     json::Value textReply = json::Value::object();
-    textReply.set("Text", punctuationEmail);
+    textReply.set("Text", mixedCaseEmail);
     json::Value transaction = json::Value::object();
     transaction.set("type", "TransactionComplete");
     transaction.set("content", textReply.dump());
     auto transactionBack = json::parse(transaction.dump());
     auto textBack = transactionBack ? json::parse((*transactionBack)["content"].str()) : std::nullopt;
-    CHECK(textBack && (*textBack)["Text"].str() == punctuationEmail);
+    CHECK(textBack && (*textBack)["Text"].str() == mixedCaseEmail);
 
     std::vector<std::vector<input::KeyEvent>> strokes;
     const bool converted = input::asciiTextToKeyStrokes(asciiEmail, strokes);
@@ -10416,14 +10420,32 @@ static void testStreamHealthAndImeText() {
     const std::string nonAscii = "a\xC3\xA9";
     CHECK(!input::asciiTextToKeyStrokes(nonAscii, strokes));
     CHECK(strokes.empty());
+    std::vector<std::vector<input::KeyEvent>> uppercaseStrokes;
+    CHECK(input::asciiTextToKeyStrokes("A", uppercaseStrokes));
+    CHECK(uppercaseStrokes.size() == 1 && uppercaseStrokes[0].size() == 4);
+    if (uppercaseStrokes.size() == 1 && uppercaseStrokes[0].size() == 4) {
+        CHECK(uppercaseStrokes[0][0].vk == 0x10 && uppercaseStrokes[0][0].pressed);
+        CHECK(uppercaseStrokes[0][1].vk == 'A' && uppercaseStrokes[0][1].pressed);
+        CHECK(uppercaseStrokes[0][3].vk == 0x10 && !uppercaseStrokes[0][3].pressed);
+    }
 
-    std::wstring repaired;
-    platform::ime_text::utf8ToWide(std::string("\xF0(", 2), repaired);
+    std::u16string repaired;
+    platform::ime_text::utf8ToUtf16(std::string("\xF0(", 2), repaired);
     CHECK(repaired.size() == 2);
-    CHECK(static_cast<uint32_t>(repaired[0]) == 0xFFFD);
-    CHECK(repaired[1] == L'(');
-    platform::ime_text::wideToUtf8(repaired.c_str(), roundTrip);
+    CHECK(static_cast<uint16_t>(repaired[0]) == 0xFFFD);
+    CHECK(repaired[1] == u'(');
+    platform::ime_text::utf16ToUtf8(repaired.c_str(), roundTrip);
     CHECK(roundTrip == "\xEF\xBF\xBD(");
+
+    std::u16string invalidSurrogate;
+    invalidSurrogate.push_back(static_cast<char16_t>(0xD800));
+    invalidSurrogate.push_back(u'(');
+    platform::ime_text::utf16ToUtf8(invalidSurrogate.c_str(), roundTrip);
+    CHECK(roundTrip == "\xEF\xBF\xBD(");
+
+    const char16_t withControl[] = {u'a', static_cast<char16_t>(0x001F), u'l', u'i', u'c', u'e', 0};
+    platform::ime_text::utf16ToUtf8(withControl, roundTrip);
+    CHECK(roundTrip == "alice");
 }
 
 int main() {
