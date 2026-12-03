@@ -722,7 +722,7 @@ private:
     int dashboardToolbarFocus_ = -1;
     bool sidebarCollapsed_ = false;
     std::vector<GameTile> dashboardTiles_;
-    std::vector<GameTile> homeFavorites_;
+    std::vector<GameTile> homeRecent_;
     int homeShelfFocus_ = 0;
     int homeCardFocus_[2] = {0, 0};
     Anim homeRowScroll_[2];

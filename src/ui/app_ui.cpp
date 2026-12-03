@@ -622,25 +622,15 @@ void AppUi::rebuildDashboardTiles(bool keepFocus) {
         });
     }
     dashboardTiles_ = std::move(unique);
-    homeFavorites_.clear();
-    std::unordered_set<std::string> favoriteSeen;
-    auto collectFavorites = [&](const std::vector<GameTile>& list) {
-        for (const auto& tile : list) {
-            if (tile.productId.empty() || !favorites_.count(tile.productId) || hidden_.count(tile.productId) ||
-                !favoriteSeen.insert(tile.productId).second) continue;
-            homeFavorites_.push_back(tile);
-        }
-    };
-    collectFavorites(owned_);
-    collectFavorites(allOwned_);
-    collectFavorites(purchasable_);
-    collectFavorites(allPurchasable_);
-    collectFavorites(gamePassPool_);
-    collectFavorites(libraryPool_);
-    for (const auto& row : allRows_) collectFavorites(row.tiles);
-    if (homeFavorites_.empty()) homeShelfFocus_ = 1;
+    homeRecent_.clear();
+    const std::string recentTitle = tr(Str::JumpBackIn);
+    const auto recentRow = std::find_if(rows_.begin(), rows_.end(), [&](const GameRow& row) {
+        return row.title == recentTitle;
+    });
+    if (recentRow != rows_.end()) homeRecent_ = recentRow->tiles;
+    if (homeRecent_.empty()) homeShelfFocus_ = 1;
     else if (homeShelfFocus_ < 0 || homeShelfFocus_ > 1) homeShelfFocus_ = 0;
-    homeCardFocus_[0] = std::clamp(homeCardFocus_[0], 0, std::max(0, static_cast<int>(homeFavorites_.size()) - 1));
+    homeCardFocus_[0] = std::clamp(homeCardFocus_[0], 0, std::max(0, static_cast<int>(homeRecent_.size()) - 1));
     homeCardFocus_[1] = std::clamp(homeCardFocus_[1], 0, std::max(0, static_cast<int>(dashboardTiles_.size()) - 1));
     retargetHomeShelf();
     dashboardFocus_ = 0;
@@ -1772,7 +1762,7 @@ const GameTile* AppUi::focusedTile() const {
 }
 
 const GameTile* AppUi::homeShelfTile(int shelf, int index) const {
-    const auto& list = shelf == 0 ? homeFavorites_ : dashboardTiles_;
+    const auto& list = shelf == 0 ? homeRecent_ : dashboardTiles_;
     if (index < 0 || index >= static_cast<int>(list.size())) return nullptr;
     return &list[static_cast<size_t>(index)];
 }
@@ -1780,7 +1770,7 @@ const GameTile* AppUi::homeShelfTile(int shelf, int index) const {
 void AppUi::retargetHomeShelf() {
     constexpr int visibleCards = 6;
     for (int shelf = 0; shelf < 2; ++shelf) {
-        const auto& list = shelf == 0 ? homeFavorites_ : dashboardTiles_;
+        const auto& list = shelf == 0 ? homeRecent_ : dashboardTiles_;
         int focus = std::clamp(homeCardFocus_[shelf], 0, std::max(0, static_cast<int>(list.size()) - 1));
         const int maxScroll = std::max(0, static_cast<int>(list.size()) * kLandingCardPitch - (kW - 128));
         homeRowScroll_[shelf].target = static_cast<float>(std::clamp(std::max(0, focus - (visibleCards - 1)) * kLandingCardPitch,

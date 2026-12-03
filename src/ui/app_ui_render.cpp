@@ -620,10 +620,20 @@ void AppUi::drawTabs(Canvas& c) {
                                  selected ? rgba(185, 255, 60) : rgba(225, 231, 239, 235));
             if (selected) c.fillRect({slot.x + 22, slot.y + slot.h - 3, slot.w - 44, 3}, rgba(185, 255, 60), 2);
         }
-        const NavSlot search = homeNavSlot(4);
-        if (navFocus_ == 4) c.fillRect({search.x, search.y, search.w, search.h}, rgba(255, 255, 255, 25), search.h / 2);
+        const NavSlot friends = homeNavSlot(4);
+        const bool friendsActive = dashboardPage_ == 2;
+        if (navFocus_ == 4 || friendsActive)
+            c.fillRect({friends.x, friends.y, friends.w, friends.h},
+                       friendsActive ? rgba(36, 66, 48, 232) : rgba(255, 255, 255, 25), friends.h / 2);
+        const Color friendsColor = friendsActive ? rgba(185, 255, 60)
+                                  : navFocus_ == 4 ? kWhite : rgba(224, 231, 238, 235);
+        drawNavIcon(c, 5, friends.x + 24.0f, friends.y + friends.h / 2.0f, friendsColor);
+        fonts_.semibold.draw(c, "FRIENDS", friends.x + 48,
+                             fonts_.semibold.centeredY(friends.y, friends.h, 14), 14, friendsColor);
+        const NavSlot search = homeNavSlot(6);
+        if (navFocus_ == 6) c.fillRect({search.x, search.y, search.w, search.h}, rgba(255, 255, 255, 25), search.h / 2);
         drawNavIcon(c, 3, search.x + search.w / 2.0f, search.y + search.h / 2.0f,
-                    navFocus_ == 4 ? kWhite : rgba(224, 231, 238, 235));
+                    navFocus_ == 6 ? kWhite : rgba(224, 231, 238, 235));
         return;
     }
     // A narrow full-height navy rail, as in the reference dashboard.
@@ -695,6 +705,10 @@ void AppUi::drawHomeTile(Canvas& c, const GameTile& t, int x, int y, int w, int 
             c.fillCircle(pill.x + 14.0f, pill.y + pill.h / 2.0f, 6.0f, rgba(92, 214, 110));
             fonts_.bold.draw(c, label, pill.x + 26, fonts_.bold.centeredY(pill.y, pill.h, 12), 12, kWhite);
         }
+    } else {
+        c.gradientV({x + 4, y + h - 48, w - 8, 44}, rgba(0, 0, 0, 0), rgba(0, 0, 0, 220));
+        const std::string name = fonts_.semibold.fit(t.name, 15, w - 18);
+        if (!name.empty()) fonts_.semibold.draw(c, name, x + 9, y + h - 27, 15, kWhite);
     }
     if (focused) {
         c.strokeRect({x - 6, y - 6, w + 12, h + 12}, rgba(92, 214, 110), 4, radius + 6);
@@ -1273,14 +1287,15 @@ void AppUi::drawDashboardLanding(Canvas& c, uint64_t nowMs) {
         fonts_.regular.draw(c, "Sign in to load your cloud game library.", 66, 316, 22, kGray);
     }
 
-    fonts_.bold.draw(c, "MY FAVORITES", 64, 548, 22, kWhite);
-    fonts_.regular.draw(c, std::to_string(homeFavorites_.size()), 230, 552, 16, kDim);
+    const std::string recentHeading = "RECENTLY PLAYED";
+    fonts_.bold.draw(c, recentHeading, 64, 548, 22, kWhite);
+    fonts_.regular.draw(c, std::to_string(homeRecent_.size()), 64 + fonts_.bold.measure(recentHeading, 22) + 12, 552, 16, kDim);
     fonts_.semibold.draw(c, "SEE ALL", kW - 142, 552, 15, kDim);
-    fonts_.bold.draw(c, "MY LIBRARY", 64, 797, 22, kWhite);
-    fonts_.regular.draw(c, std::to_string(dashboardTiles_.size()), 198, 801, 16, kDim);
-    fonts_.semibold.draw(c, "SEE ALL", kW - 142, 801, 15, kDim);
+    fonts_.bold.draw(c, "MY LIBRARY", 64, 773, 22, kWhite);
+    fonts_.regular.draw(c, std::to_string(dashboardTiles_.size()), 198, 777, 16, kDim);
+    fonts_.semibold.draw(c, "SEE ALL", kW - 142, 777, 15, kDim);
 
-    c.setClip({52, 580, kW - 88, kH - 660});
+    c.setClip({52, 580, kW - 88, kLandingLibraryY + kLandingCardH - 580});
     auto drawShelf = [&](int shelf, const std::vector<GameTile>& games, int y) {
         if (games.empty()) return;
         const int scroll = static_cast<int>(std::lround(homeRowScroll_[shelf].value));
@@ -1291,16 +1306,16 @@ void AppUi::drawDashboardLanding(Canvas& c, uint64_t nowMs) {
             if (x + kLandingCardW < 48) continue;
             const bool selected = homeShelfFocus_ == shelf && homeCardFocus_[shelf] == static_cast<int>(i);
             const auto& game = games[i];
-            drawHomeTile(c, game, x, y, kLandingCardW, kLandingCardH, selected, false,
+            drawHomeTile(c, game, x, y, kLandingCardW, kLandingCardH, selected, true,
                          game.gamePassIncluded || game.gamePassCatalogMember);
         }
     };
-    drawShelf(0, homeFavorites_, kLandingFavoritesY);
+    drawShelf(0, homeRecent_, kLandingRecentY);
     drawShelf(1, dashboardTiles_, kLandingLibraryY);
     c.clearClip();
 
-    if (homeFavorites_.empty()) {
-        fonts_.regular.draw(c, "Favorite a game from its details page to pin it here.", 66, 612, 17, kDim);
+    if (homeRecent_.empty()) {
+        fonts_.regular.draw(c, "Recently played games will appear here.", 66, 612, 17, kDim);
     }
     if (dashboardTiles_.empty()) {
         if (!ownedKnown_) drawSpinner(c, 90.0f, 890.0f, 17.0f, nowMs);

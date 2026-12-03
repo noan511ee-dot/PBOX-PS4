@@ -1053,8 +1053,16 @@ static void testStreamMenu() {
     CHECK(xc::ui::kHomeContentX >= xc::ui::kHomeSidebarX + xc::ui::kHomeSidebarW);
     CHECK(xc::ui::kHomeTileY == xc::ui::kRowTop + 48);
     CHECK(xc::ui::kHomeAvatarY + xc::ui::kHomeAvatarSize < xc::ui::kHomeTileY);
+    CHECK(xc::ui::kLandingCardW == xc::ui::kLandingCardH);
+    CHECK(xc::ui::kLandingRecentY + xc::ui::kLandingCardH <= xc::ui::kLandingLibraryY);
     CHECK(xc::ui::homeNavSlot(4).x > xc::ui::homeNavSlot(3).x);
     CHECK(xc::ui::homeNavSlot(5).x > xc::ui::homeNavSlot(4).x);
+    CHECK(xc::ui::homeNavSlot(6).x > xc::ui::homeNavSlot(5).x);
+    for (int i = 1; i < xc::ui::kRailCount; ++i) {
+        const auto previous = xc::ui::homeNavSlot(i - 1);
+        const auto current = xc::ui::homeNavSlot(i);
+        CHECK(previous.x + previous.w <= current.x);
+    }
     for (int i = 0; i < xc::ui::kNavCount; ++i) {
         const auto slot = xc::ui::homeNavSlot(i);
         CHECK(slot.x >= xc::ui::kHomeNavPill.x);
@@ -8058,14 +8066,14 @@ static void testBlock4OwnershipAndRecents() {
 }
 
 void testPhase1BugFixesAndPhase2Optimizations() {
-    // Dashboard pages remain four; the redesigned Home rail has six fixed
-    // targets, including account switching and Settings.
+    // Dashboard pages remain four; the Home bar exposes seven fixed targets,
+    // including Friends presence, account switching, and Settings.
     CHECK(ui::kNavCount == 4);
-    CHECK(ui::kRailCount == 6);
+    CHECK(ui::kRailCount == 7);
     CHECK(ui::homeNavSlot(0).x < ui::homeNavSlot(1).x);
     CHECK(ui::homeNavSlot(1).x < ui::homeNavSlot(2).x);
     CHECK(ui::homeNavSlot(2).x < ui::homeNavSlot(3).x);
-    CHECK(ui::homeNavSlot(4, true).w > 0 && ui::homeNavSlot(5, true).w > 0);
+    CHECK(ui::homeNavSlot(4, true).w > 0 && ui::homeNavSlot(5, true).w > 0 && ui::homeNavSlot(6, true).w > 0);
     CHECK(ui::homeNavSlot(ui::kRailCount).w == 0);
     CHECK(ui::dashboardFilterRect(0).x < ui::dashboardFilterRect(1).x);
     CHECK(ui::dashboardFilterRect(1).x < ui::dashboardFilterRect(2).x);

@@ -80,16 +80,16 @@ inline int homeTileX(int row, int col, int focusCol, bool rowFocused, int scroll
     if (row == 0 && rowFocused && col > focusCol) x += kHomeFocus - kHomeTile;
     return x;
 }
-// The dashboard sidebar exposes Home, Library, and Friends, followed by
-// Switch account and Settings; Recents remains the standalone lower section.
+// Home bar: Home / Games / Library / Settings, then Friends, Switch account,
+// and Search. The first Home shelf reuses the account's actual recent row.
 struct NavSlot { int x, y, w, h; };
 constexpr int kNavCount = 4;  // dashboard pages; the visual rail has its own count
-constexpr int kRailCount = 6;
+constexpr int kRailCount = 7;
 constexpr int kNavCycleCount = 8;  // shoulder-cycle retains Consoles/Search/Accounts/Settings
 // The Home rail has two additional visible actions. Keep their focus IDs
 // separate from dashboard pages (0..3) and shoulder-cycle IDs (0..7).
-constexpr int kNavAccountFocus = 4, kNavSettingsFocus = 5;
-constexpr int kNavFocusCount = 6;  // Home, Library, Consoles, Search, Account, Settings
+constexpr int kNavAccountFocus = 5, kNavSettingsFocus = 3;
+constexpr int kNavFocusCount = 7;  // Home, Library, Consoles, Settings, Friends, Search, Account
 constexpr int kSidebarRowGap = 8;
 constexpr int kSidebarMainH = 46;   // Home / Library row height
 constexpr int kSidebarSubH = 42;    // Switch account / Settings row height
@@ -101,12 +101,12 @@ inline NavSlot homeNavSlot(int i, bool /*collapsed*/ = false) {
     if (i < 0 || i >= kRailCount) return {0, 0, 0, 0};
     constexpr NavSlot slots[kRailCount] = {
         {504, 30, 148, 52}, {652, 30, 148, 52}, {800, 30, 148, 52},
-        {948, 30, 160, 52}, {1360, 28, 56, 56}, {1480, 24, 68, 68}};
+        {948, 30, 160, 52}, {1144, 30, 138, 52}, {1288, 24, 68, 68}, {1360, 28, 56, 56}};
     return slots[i];
 }
 inline int homeActiveRail(Tab tab, bool searching, bool accountOpen) {
-    if (searching) return 3;
-    if (accountOpen) return 4;
+    if (searching) return 6;
+    if (accountOpen) return 5;
     if (tab == Tab::Consoles) return 2;
     if (tab == Tab::Library) return 1;
     return 0;
@@ -116,24 +116,25 @@ inline int railActivateArg(int rail) {
     case 0: return 0;
     case 1: return 1;
     case 2: return 4;
-    case 3: return 5;
-    case 4: return 8;
-    default: return 9;
+    case 3: return 9;
+    case 4: return 10;
+    case 5: return 8;
+    default: return 5;
     }
 }
 inline NavSlot homeAccountSlot(bool collapsed = false) {
     (void)collapsed;
-    return homeNavSlot(4);
+    return homeNavSlot(5);
 }
 inline NavSlot homeSettingsSlot(bool collapsed = false) {
     (void)collapsed;
-    return homeNavSlot(5);
+    return homeNavSlot(3);
 }
 inline Rect homeCollapseRect(bool /*collapsed*/ = false) { return {0, 0, 0, 0}; }
 inline Rect dashboardSearchRect() { return {1360, 28, 56, 56}; }
 inline Rect dashboardSupportRect() { return {kHomeContentX + 650, 24, 220, 56}; }  // unused by the redesigned top bar; kept for ABI/source stability
 inline Rect dashboardControllerRect() { return {kW - 390, 24, 48, 48}; }  // compact controller-status glyph, left of the account pill
-inline Rect dashboardAccountRect() { return {1480, 24, 68, 68}; }
+inline Rect dashboardAccountRect() { return {1288, 24, 68, 68}; }
 inline Rect dashboardTabRect(int index) { return {kHomeContentX + 22 + index * 205, 146, 188, 58}; }
 inline Rect dashboardFilterRect(int index) { return {kHomeContentX + 22 + index * 158, 228, 144, 44}; }
 inline Rect dashboardTileRect(int index, int scroll, bool libraryPage = true) {
@@ -146,8 +147,8 @@ inline Rect dashboardTileRect(int index, int scroll, bool libraryPage = true) {
 }
 inline int dashboardRowsVisibleTop(bool libraryPage) { return libraryPage ? 378 : 206; }
 constexpr int kDashboardBottom = kH - 88;
-constexpr int kLandingCardW = 256, kLandingCardH = 144, kLandingCardPitch = 280;
-constexpr int kLandingFavoritesY = 592, kLandingLibraryY = 840;
+constexpr int kLandingCardW = 168, kLandingCardH = 168, kLandingCardPitch = 190;
+constexpr int kLandingRecentY = 592, kLandingLibraryY = 816;
 inline Rect landingPlayRect() { return {64, 406, 292, 60}; }
 constexpr int kAccountMenuMaxRows = 6;
 constexpr int kAccountMenuRowPitch = 76;

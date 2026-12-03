@@ -227,7 +227,7 @@ void AppUi::selectAccountManagerItem(int index, UiEvent& ev) {
 void AppUi::activateNav(int i, UiEvent& ev) {
     // Caller holds mutex_.
     navFocus_ = -1;
-    homeCycleIndex_ = i == 8 ? 6 : i == 9 ? 7 : i;
+    homeCycleIndex_ = i == 8 ? 6 : i == 9 ? 7 : i == 10 ? 2 : i;
     if (i == 8) {
         openAccountManager();
     } else if (i == 9) {
@@ -239,6 +239,14 @@ void AppUi::activateNav(int i, UiEvent& ev) {
         settingsCountry_ = settings_.loginCountry;
         dropdownOpen_ = false;
         filterList_ = -1;
+        dirty_ = true;
+    } else if (i == 10) {
+        screen_ = Screen::Home;
+        accountManagerOpen_ = false;
+        dashboardPage_ = 2;
+        tab_ = Tab::GamePass;
+        searching_ = false;
+        rebuildDashboardTiles(false);
         dirty_ = true;
     } else if (i < 4) {
         dashboardPage_ = i == 0 ? -1 : i;
@@ -284,7 +292,7 @@ void AppUi::activateTopNav(int slot, UiEvent& ev) {
         dashboardPage_ = 0;
         tab_ = Tab::GamePass;
         rebuildDashboardTiles(false);
-        homeShelfFocus_ = homeFavorites_.empty() ? 1 : 0;
+        homeShelfFocus_ = homeRecent_.empty() ? 1 : 0;
         homeCardFocus_[0] = homeCardFocus_[1] = 0;
         retargetHomeShelf();
         dirty_ = true;
@@ -306,9 +314,11 @@ void AppUi::activateTopNav(int slot, UiEvent& ev) {
     } else if (slot == 3) {
         activateNav(9, ev);
     } else if (slot == 4) {
-        activateNav(5, ev);
+        activateNav(10, ev);
     } else if (slot == 5) {
         openAccountManager();
+    } else if (slot == 6) {
+        activateNav(5, ev);
     }
 }
 
@@ -465,10 +475,10 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     }
     if (dashboardPage_ == 0 && !searching_) {
         auto shelfSize = [&](int shelf) {
-            return shelf == 0 ? static_cast<int>(homeFavorites_.size()) : static_cast<int>(dashboardTiles_.size());
+            return shelf == 0 ? static_cast<int>(homeRecent_.size()) : static_cast<int>(dashboardTiles_.size());
         };
         if (in.up) {
-            if (homeShelfFocus_ == 1 && !homeFavorites_.empty()) {
+            if (homeShelfFocus_ == 1 && !homeRecent_.empty()) {
                 homeShelfFocus_ = 0;
             } else {
                 navFocus_ = 0;
@@ -1196,10 +1206,10 @@ UiEvent AppUi::onMouseDown(float x, float y, int button) {
                 dirty_ = true;
                 return ev;
             }
-            int shelf = y >= kLandingFavoritesY && y < kLandingFavoritesY + kLandingCardH ? 0
+            int shelf = y >= kLandingRecentY && y < kLandingRecentY + kLandingCardH ? 0
                         : y >= kLandingLibraryY && y < kLandingLibraryY + kLandingCardH ? 1 : -1;
             if (shelf >= 0 && x >= 52 && x < kW - 36) {
-                const auto& games = shelf == 0 ? homeFavorites_ : dashboardTiles_;
+                const auto& games = shelf == 0 ? homeRecent_ : dashboardTiles_;
                 const int scroll = static_cast<int>(std::lround(homeRowScroll_[shelf].value));
                 const int index = (static_cast<int>(x) - 64 + scroll) / kLandingCardPitch;
                 if (index >= 0 && index < static_cast<int>(games.size())) {
