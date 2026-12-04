@@ -78,7 +78,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             build-essential git make cmake pkg-config curl wget unzip zip rsync ccache \
-            clang-18 llvm-18 llvm-18-dev lld-18 libclang-18-dev \
+            clang-18 llvm-18 llvm-18-dev lld-18 libclang-18-dev libllvmspirvlib-18-dev \
             nasm zlib1g-dev libdrm-dev libelf-dev libexpat1-dev libzstd-dev \
             libffi-dev libxml2-dev libwayland-dev wayland-protocols \
             libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
