@@ -96,6 +96,12 @@ std::string sizedUrl(std::string url, int w, int h) {
     return url;
 }
 
+size_t imageLoaderThreadsForBudget(size_t budgetBytes) {
+    if (budgetBytes >= (128u << 20)) return 3;
+    if (budgetBytes >= (32u << 20)) return 2;
+    return 1;
+}
+
 ImageCache::ImageCache(std::function<void()> onReady, size_t budgetBytes, std::string diskDir,
                        size_t diskBudgetBytes)
     : onReady_(std::move(onReady)), budget_(budgetBytes), diskDir_(std::move(diskDir)), diskBudget_(diskBudgetBytes) {
@@ -104,7 +110,7 @@ ImageCache::ImageCache(std::function<void()> onReady, size_t budgetBytes, std::s
         ::chmod(diskDir_.c_str(), 0777);  // one made 0755 by an older version
         trimDisk();
     }
-    threads_.resize(budget_ <= (64u << 20) ? 1 : 3);
+    threads_.resize(imageLoaderThreadsForBudget(budget_));
     for (auto& t : threads_) platform::startThread(t, [this] { loop(); }, 2u << 20);
 }
 
@@ -131,7 +137,7 @@ std::shared_ptr<const Image> ImageCache::get(const std::string& url, int w, int 
     Entry& e = entries_[key];
     e.lastUse = ++clock_;
     if (!e.image && !e.loading && (!e.failed || (e.retryAt && platform::nowMs() >= e.retryAt))) {
-        constexpr size_t kMaxPendingJobs = 48;
+        constexpr size_t kMaxPendingJobs = 24;
         while (jobs_.size() >= kMaxPendingJobs) {
             Job dropped = std::move(jobs_.back());
             jobs_.pop_back();

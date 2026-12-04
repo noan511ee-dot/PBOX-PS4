@@ -49,7 +49,7 @@ constexpr int kHomeSidebarW = 68;   // slim icon-only rail (#141619)
 constexpr int kOtherSidebarW = 260;
 constexpr int kHomeSidebarX = 0;
 constexpr int kHomeContentX = 96;
-constexpr Rect kHomeNavPill{490, 24, 930, 64};
+constexpr Rect kHomeNavPill{490, 24, 970, 64};
 constexpr int kLibraryCols = 5;
 constexpr int kDashboardCard = 288, kDashboardCardGap = 18;
 constexpr int kHomeAvatarSize = 64, kHomeAvatarY = 4;
@@ -81,15 +81,15 @@ inline int homeTileX(int row, int col, int focusCol, bool rowFocused, int scroll
     return x;
 }
 // Home bar: Home / Games / Library / Settings, then Friends, Switch account,
-// and Search. The first Home shelf reuses the account's actual recent row.
+// Search, and the profile avatar. The first Home shelf reuses the account's actual recent row.
 struct NavSlot { int x, y, w, h; };
 constexpr int kNavCount = 4;  // dashboard pages; the visual rail has its own count
-constexpr int kRailCount = 7;
+constexpr int kRailCount = 8;
 constexpr int kNavCycleCount = 8;  // shoulder-cycle retains Consoles/Search/Accounts/Settings
-// The Home rail has two additional visible actions. Keep their focus IDs
-// separate from dashboard pages (0..3) and shoulder-cycle IDs (0..7).
-constexpr int kNavAccountFocus = 5, kNavSettingsFocus = 3;
-constexpr int kNavFocusCount = 7;  // Home, Library, Consoles, Settings, Friends, Search, Account
+// The Home bar adds Friends, Switch Account, Search, and the rightmost avatar.
+// Focus IDs are separate from dashboard pages (0..3) and side-rail IDs (0..7).
+constexpr int kNavAccountFocus = 5, kNavSettingsFocus = 3, kNavProfileFocus = 7;
+constexpr int kNavFocusCount = 8;
 constexpr int kSidebarRowGap = 8;
 constexpr int kSidebarMainH = 46;   // Home / Library row height
 constexpr int kSidebarSubH = 42;    // Switch account / Settings row height
@@ -101,12 +101,21 @@ inline NavSlot homeNavSlot(int i, bool /*collapsed*/ = false) {
     if (i < 0 || i >= kRailCount) return {0, 0, 0, 0};
     constexpr NavSlot slots[kRailCount] = {
         {504, 30, 148, 52}, {652, 30, 148, 52}, {800, 30, 148, 52},
-        {948, 30, 160, 52}, {1144, 30, 138, 52}, {1288, 24, 68, 68}, {1360, 28, 56, 56}};
+        {948, 30, 160, 52}, {1144, 30, 138, 52}, {1288, 30, 88, 52},
+        {1392, 28, 56, 56}, {1480, 24, 68, 68}};
     return slots[i];
+}
+inline int homeNavFocusAfterShoulder(int focused, int dashboardPage, bool forward) {
+    int current = focused;
+    if (current < 0 || current >= kRailCount) {
+        current = dashboardPage == -1 ? 1 : dashboardPage == 1 ? 2 : dashboardPage == 2 ? 4
+                  : dashboardPage == 3 ? 3 : 0;
+    }
+    return (current + (forward ? 1 : kRailCount - 1)) % kRailCount;
 }
 inline int homeActiveRail(Tab tab, bool searching, bool accountOpen) {
     if (searching) return 6;
-    if (accountOpen) return 5;
+    if (accountOpen) return kNavProfileFocus;
     if (tab == Tab::Consoles) return 2;
     if (tab == Tab::Library) return 1;
     return 0;
@@ -119,22 +128,23 @@ inline int railActivateArg(int rail) {
     case 3: return 9;
     case 4: return 10;
     case 5: return 8;
-    default: return 5;
+    case 6: return 5;
+    default: return 8;
     }
 }
 inline NavSlot homeAccountSlot(bool collapsed = false) {
     (void)collapsed;
-    return homeNavSlot(5);
+    return homeNavSlot(kNavAccountFocus);
 }
 inline NavSlot homeSettingsSlot(bool collapsed = false) {
     (void)collapsed;
     return homeNavSlot(3);
 }
 inline Rect homeCollapseRect(bool /*collapsed*/ = false) { return {0, 0, 0, 0}; }
-inline Rect dashboardSearchRect() { return {1360, 28, 56, 56}; }
+inline Rect dashboardSearchRect() { return {1392, 28, 56, 56}; }
 inline Rect dashboardSupportRect() { return {kHomeContentX + 650, 24, 220, 56}; }  // unused by the redesigned top bar; kept for ABI/source stability
 inline Rect dashboardControllerRect() { return {kW - 390, 24, 48, 48}; }  // compact controller-status glyph, left of the account pill
-inline Rect dashboardAccountRect() { return {1288, 24, 68, 68}; }
+inline Rect dashboardAccountRect() { return {1480, 24, 68, 68}; }
 inline Rect dashboardTabRect(int index) { return {kHomeContentX + 22 + index * 205, 146, 188, 58}; }
 inline Rect dashboardFilterRect(int index) { return {kHomeContentX + 22 + index * 158, 228, 144, 44}; }
 inline Rect dashboardTileRect(int index, int scroll, bool libraryPage = true) {

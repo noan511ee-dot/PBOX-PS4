@@ -319,6 +319,8 @@ void AppUi::activateTopNav(int slot, UiEvent& ev) {
         openAccountManager();
     } else if (slot == 6) {
         activateNav(5, ev);
+    } else if (slot == 7) {
+        openAccountManager();
     }
 }
 
@@ -327,9 +329,8 @@ void AppUi::handleHome(const NavInput& in, UiEvent& ev) {
     if (in.nowMs && (in.up || in.down || in.left || in.right || in.scrollRows || in.scrollCards))
         lastHomeNavigationMs_ = in.nowMs;
     if ((in.l1 || in.r1) && !startupAccountChooser_ && !accountManagerOpen_ && !searching_) {
-        const int current = dashboardPage_ == 0 ? 0 : dashboardPage_ == -1 ? 1 : dashboardPage_ == 1 ? 2 : 3;
-        const int next = (current + (in.r1 ? 1 : 3)) % 4;
-        activateTopNav(next, ev);
+        navFocus_ = homeNavFocusAfterShoulder(navFocus_, dashboardPage_, in.r1);
+        homeCycleIndex_ = navFocus_;
         dirty_ = true;
         return;
     }

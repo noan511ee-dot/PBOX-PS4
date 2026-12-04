@@ -181,7 +181,7 @@ void AppUi::drawTopBar(Canvas& c) {
         fonts_.bold.draw(c, "PBOX", 112, 37, 26, kWhite);
         fonts_.regular.draw(c, "CLOUD GAMING", 113, 64, 11, rgba(190, 204, 215, 210));
 
-        const NavSlot account = homeNavSlot(5);
+        const NavSlot account = homeNavSlot(kNavProfileFocus);
         const float cx = account.x + account.w / 2.0f, cy = account.y + account.h / 2.0f;
         c.fillCircle(cx, cy, 35.0f, rgba(255, 255, 255, 20));
         if (auto pic = images_.get(gamerpicUrl_, 58, 58))
@@ -190,8 +190,8 @@ void AppUi::drawTopBar(Canvas& c) {
             c.fillCircle(cx, cy, 28.0f, kPanel);
             fonts_.bold.draw(c, "P", static_cast<int>(cx - 8), static_cast<int>(cy - 13), 26, kGreen);
         }
-        c.strokeCircle(cx, cy, 32.0f, navFocus_ == 5 ? 3.0f : 2.0f,
-                       navFocus_ == 5 ? rgba(155, 255, 190) : rgba(255, 255, 255, 96));
+        c.strokeCircle(cx, cy, 32.0f, navFocus_ == kNavProfileFocus ? 3.0f : 2.0f,
+                       navFocus_ == kNavProfileFocus ? rgba(155, 255, 190) : rgba(255, 255, 255, 96));
         c.fillCircle(cx + 21.0f, cy + 22.0f, 5.0f, kGreen);
         return;
     }
@@ -630,6 +630,14 @@ void AppUi::drawTabs(Canvas& c) {
         drawNavIcon(c, 5, friends.x + 24.0f, friends.y + friends.h / 2.0f, friendsColor);
         fonts_.semibold.draw(c, "FRIENDS", friends.x + 48,
                              fonts_.semibold.centeredY(friends.y, friends.h, 14), 14, friendsColor);
+        const NavSlot accountSwitch = homeNavSlot(kNavAccountFocus);
+        const bool switchFocused = navFocus_ == kNavAccountFocus;
+        if (switchFocused) c.fillRect({accountSwitch.x, accountSwitch.y, accountSwitch.w, accountSwitch.h},
+                                      rgba(255, 255, 255, 25), accountSwitch.h / 2);
+        const Color switchColor = switchFocused ? kWhite : rgba(224, 231, 238, 235);
+        drawNavIcon(c, 4, accountSwitch.x + 20.0f, accountSwitch.y + accountSwitch.h / 2.0f, switchColor);
+        fonts_.semibold.draw(c, "SWITCH", accountSwitch.x + 36,
+                             fonts_.semibold.centeredY(accountSwitch.y, accountSwitch.h, 12), 12, switchColor);
         const NavSlot search = homeNavSlot(6);
         if (navFocus_ == 6) c.fillRect({search.x, search.y, search.w, search.h}, rgba(255, 255, 255, 25), search.h / 2);
         drawNavIcon(c, 3, search.x + search.w / 2.0f, search.y + search.h / 2.0f,
@@ -1328,7 +1336,7 @@ void AppUi::drawDashboardLanding(Canvas& c, uint64_t nowMs) {
     c.gradientV({0, kH - 86, kW, 18}, rgba(9, 12, 18, 0), rgba(9, 12, 18, 255));
     c.fillRect({0, kH - 68, kW, 68}, rgba(9, 12, 18, 248));
     drawHints(c, {{kIconCross, tr(Str::Select)}, {kIconTriangle, tr(Str::TabSearch)},
-                  {kIconL1R1, "Switch section"}, {kIconOptions, tr(Str::Settings)}});
+                  {kIconL1R1, "Navigate options"}, {kIconOptions, tr(Str::Settings)}});
     drawPads(c);
     drawToast(c, nowMs);
 }

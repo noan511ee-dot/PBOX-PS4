@@ -1058,6 +1058,15 @@ static void testStreamMenu() {
     CHECK(xc::ui::homeNavSlot(4).x > xc::ui::homeNavSlot(3).x);
     CHECK(xc::ui::homeNavSlot(5).x > xc::ui::homeNavSlot(4).x);
     CHECK(xc::ui::homeNavSlot(6).x > xc::ui::homeNavSlot(5).x);
+    CHECK(xc::ui::homeNavSlot(7).x > xc::ui::homeNavSlot(6).x);
+    CHECK(xc::ui::homeNavSlot(7).x + xc::ui::homeNavSlot(7).w <= xc::ui::kW);
+    CHECK(xc::ui::homeNavSlot(5).x + xc::ui::homeNavSlot(5).w <= xc::ui::homeNavSlot(6).x);
+    CHECK(xc::ui::homeNavSlot(6).x + xc::ui::homeNavSlot(6).w <= xc::ui::kHomeNavPill.x + xc::ui::kHomeNavPill.w);
+    CHECK(xc::ui::homeNavFocusAfterShoulder(-1, 0, true) == 1);
+    CHECK(xc::ui::homeNavFocusAfterShoulder(-1, 0, false) == 7);
+    CHECK(xc::ui::homeNavFocusAfterShoulder(3, 0, true) == 4);
+    CHECK(xc::ui::homeNavFocusAfterShoulder(4, 2, true) == 5);
+    CHECK(xc::ui::homeNavFocusAfterShoulder(7, 0, true) == 0);
     for (int i = 1; i < xc::ui::kRailCount; ++i) {
         const auto previous = xc::ui::homeNavSlot(i - 1);
         const auto current = xc::ui::homeNavSlot(i);
@@ -5491,19 +5500,21 @@ static void testDesktopMouseNav() {
         CHECK(uiApp.screen() == ui::Screen::Home);
     }
 
-    // The account avatar and Settings shortcuts in the redesigned top bar
+    // The distinct account-switch button and far-right profile avatar both
     // continue to use the established account manager and Settings routes.
     {
-        const ui::NavSlot account = ui::homeNavSlot(5);
-        uiApp.onMouseDown(account.x + account.w / 2.0f, account.y + account.h / 2.0f, 1);
-        CHECK(uiApp.screen() == ui::Screen::Home);
-        const ui::Rect panel = ui::accountMenuPanel(0);
-        const ui::Rect settingsRow = ui::accountMenuRow(panel, 1);
-        uiApp.onMouseDown(settingsRow.x + settingsRow.w / 2.0f,
-                          settingsRow.y + settingsRow.h / 2.0f, 1);
-        CHECK(uiApp.screen() == ui::Screen::Settings);
-        uiApp.onMouseDown(400.0f, 400.0f, 3);
-        CHECK(uiApp.screen() == ui::Screen::Home);
+        for (int index : {ui::kNavAccountFocus, ui::kNavProfileFocus}) {
+            const ui::NavSlot account = ui::homeNavSlot(index);
+            uiApp.onMouseDown(account.x + account.w / 2.0f, account.y + account.h / 2.0f, 1);
+            CHECK(uiApp.screen() == ui::Screen::Home);
+            const ui::Rect panel = ui::accountMenuPanel(0);
+            const ui::Rect settingsRow = ui::accountMenuRow(panel, 1);
+            uiApp.onMouseDown(settingsRow.x + settingsRow.w / 2.0f,
+                              settingsRow.y + settingsRow.h / 2.0f, 1);
+            CHECK(uiApp.screen() == ui::Screen::Settings);
+            uiApp.onMouseDown(400.0f, 400.0f, 3);
+            CHECK(uiApp.screen() == ui::Screen::Home);
+        }
 
         uiApp.handle(ui::NavInput{.options = true});
         CHECK(uiApp.screen() == ui::Screen::Settings);
@@ -8066,15 +8077,44 @@ static void testBlock4OwnershipAndRecents() {
 }
 
 void testPhase1BugFixesAndPhase2Optimizations() {
-    // Dashboard pages remain four; the Home bar exposes seven fixed targets,
-    // including Friends presence, account switching, and Settings.
+    // Dashboard pages remain four; the Home bar exposes eight fixed targets,
+    // including Friends, a distinct account-switch button, Search, and the far-right profile.
     CHECK(ui::kNavCount == 4);
-    CHECK(ui::kRailCount == 7);
+    CHECK(ui::kRailCount == 8);
+    CHECK(ui::kNavFocusCount == 8);
     CHECK(ui::homeNavSlot(0).x < ui::homeNavSlot(1).x);
     CHECK(ui::homeNavSlot(1).x < ui::homeNavSlot(2).x);
     CHECK(ui::homeNavSlot(2).x < ui::homeNavSlot(3).x);
-    CHECK(ui::homeNavSlot(4, true).w > 0 && ui::homeNavSlot(5, true).w > 0 && ui::homeNavSlot(6, true).w > 0);
+    CHECK(ui::homeNavSlot(4, true).w > 0 && ui::homeNavSlot(5, true).w > 0 &&
+          ui::homeNavSlot(6, true).w > 0 && ui::homeNavSlot(7, true).w > 0);
     CHECK(ui::homeNavSlot(ui::kRailCount).w == 0);
+    CHECK(ui::homeNavSlot(ui::kNavProfileFocus).x == 1480);
+    CHECK(ui::homeNavSlot(ui::kNavAccountFocus).x + ui::homeNavSlot(ui::kNavAccountFocus).w <=
+          ui::homeNavSlot(6).x);
+    {
+        ui::Fonts fonts{};
+        ui::ImageCache images([] {}, 16u << 20);
+        ui::AppUi nav(fonts, images);
+        nav.showHome();
+        for (int i = 0; i < 3; ++i) nav.handle(ui::NavInput{.r1 = true});
+        CHECK(nav.screen() == ui::Screen::Home);  // R1 focuses Settings; it does not trap inside it.
+        nav.handle(ui::NavInput{.accept = true});
+        CHECK(nav.screen() == ui::Screen::Settings);
+
+        ui::AppUi friendsAndAccounts(fonts, images);
+        friendsAndAccounts.showHome();
+        for (int i = 0; i < 4; ++i) friendsAndAccounts.handle(ui::NavInput{.r1 = true});
+        CHECK(friendsAndAccounts.screen() == ui::Screen::Home);
+        friendsAndAccounts.handle(ui::NavInput{.accept = true});  // Friends follows Settings in R1 order.
+        CHECK(friendsAndAccounts.screen() == ui::Screen::Home);
+        friendsAndAccounts.handle(ui::NavInput{.r1 = true});      // Switch Account.
+        friendsAndAccounts.handle(ui::NavInput{.accept = true});
+        const ui::Rect panel = ui::accountMenuPanel(0);
+        const ui::Rect settingsRow = ui::accountMenuRow(panel, 1);
+        friendsAndAccounts.onMouseDown(settingsRow.x + settingsRow.w / 2.0f,
+                                       settingsRow.y + settingsRow.h / 2.0f, 1);
+        CHECK(friendsAndAccounts.screen() == ui::Screen::Settings);
+    }
     CHECK(ui::dashboardFilterRect(0).x < ui::dashboardFilterRect(1).x);
     CHECK(ui::dashboardFilterRect(1).x < ui::dashboardFilterRect(2).x);
 
@@ -8339,6 +8379,9 @@ static void testSizedUrl() {
           "https://store-images.s-microsoft.com/image.png");
     CHECK(ui::sizedUrl("https://images-eds-ssl.xboxlive.com/image.png", 100, -1) ==
           "https://images-eds-ssl.xboxlive.com/image.png");
+    CHECK(ui::imageLoaderThreadsForBudget(16u << 20) == 1);
+    CHECK(ui::imageLoaderThreadsForBudget(48u << 20) == 2);  // PS4 image-cache budget
+    CHECK(ui::imageLoaderThreadsForBudget(160u << 20) == 3);
 }
 
 static void testReleaseV155Features() {
