@@ -38,8 +38,10 @@
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char* name)
     __attribute__((weak));
 // RADV with tools/ps5/patches (weak: absent from an unpatched RADV or desktop).
+#if !defined(XCLOUD_PS5)
 extern "C" int wsi_videoout_set_high_refresh(bool on) __attribute__((weak));
 extern "C" int wsi_videoout_set_flip_rate(int rate) __attribute__((weak));
+#endif
 
 namespace xc::display::gpu {
 
@@ -1329,15 +1331,26 @@ bool lastShown(uint64_t& id, uint64_t& atUs) {
 }
 
 bool setHighRefresh(bool on) {
+#if defined(XCLOUD_PS5)
+    (void)on;
+    return false;
+#else
     if (!wsi_videoout_set_high_refresh) return false;
     if (on && wsi_videoout_set_flip_rate) wsi_videoout_set_flip_rate(0);
     int rc = wsi_videoout_set_high_refresh(on);
     if (rc == 0) XC_LOGI("gpu: output at %s Hz (VRR flip rate unpegged)", on ? "119.88" : "59.94");
     else XC_LOGW("gpu: %s Hz refused (%d)", on ? "119.88" : "59.94", rc);
     return rc == 0;
+#endif
 }
 
-bool canSwitchRefresh() { return wsi_videoout_set_high_refresh != nullptr; }
+bool canSwitchRefresh() {
+#if defined(XCLOUD_PS5)
+    return false;
+#else
+    return wsi_videoout_set_high_refresh != nullptr;
+#endif
+}
 
 void setSwapImages(int count) { g_swapImages = static_cast<uint32_t>(std::clamp(count, 2, 5)); }
 
