@@ -28,6 +28,10 @@ for f in pic0.dds pic1.dds snd0.at9; do
 done
 cp "$vk/runtime/libc.prx" "$app/sce_module/libc.prx"
 cp -r "$root/assets/." "$app/assets/"
+# Match the PS4 runtime asset set: these are unused legacy/showcase files.
+# Keep nawaf_logo.png, which src/ui/brand.cpp loads as the visible app logo.
+rm -rf "$app/assets/media_showcase"
+rm -rf "$app/assets/legacy" "$app/assets/pbox_logo_new.png"
 
 # README.txt for users, LICENSE, and the license texts of everything in the
 # package (see THIRD_PARTY_NOTICES.md). XC_VERSION names the release.

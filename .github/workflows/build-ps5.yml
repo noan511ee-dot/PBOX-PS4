@@ -175,6 +175,10 @@ jobs:
           test -s "$app/sce_sys/icon0.png"
           test -s "$app/sce_module/libc.prx"
           test ! -e "$app/assets/PSBox_Trophies.elf"
+          test ! -e "$app/assets/legacy"
+          test ! -e "$app/assets/pbox_logo_new.png"
+          test ! -e "$app/assets/media_showcase"
+          test -s "$app/assets/nawaf_logo.png"
           chmod 0755 "$app/eboot.bin"
           find "$app" -type d -exec chmod 0755 {} +
           mkdir -p dist
