@@ -127,6 +127,7 @@ jobs:
           eval "$(bash "$PS5_VULKAN/tools/setup-native-dependencies.sh")"
           test "$SDK_ROOT" = "$PS5_PAYLOAD_SDK"
           test "$(cat "$PS5_PAYLOAD_SDK/.ps5-sdk-revision")" = "$PS5_PAYLOAD_SDK_REVISION"
+          git -C "$PS5_VULKAN" apply "$GITHUB_WORKSPACE/tools/ps5/patches/native-tool-weak-imports.patch"
           bash "$PS5_VULKAN/tools/rebuild-libc.sh"
           mkdir -p "$PS5_VULKAN/build/host"
           install -m 0755 "$PS5_VULKAN/build/runtime-shim/ps5-native-tool" \

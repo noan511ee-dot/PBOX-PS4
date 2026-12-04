@@ -1,0 +1,18 @@
+diff --git a/tooling/native/sce_module_writer.cpp b/tooling/native/sce_module_writer.cpp
+--- a/tooling/native/sce_module_writer.cpp
++++ b/tooling/native/sce_module_writer.cpp
+@@ -703,7 +703,12 @@
+             {
+                 provider = &candidate;
+                 break;
+             }
+         }
+-        require(provider != nullptr, "no public SDK stub exports required symbol " + symbol.name);
++        // Mesa's generated entrypoint tables intentionally use undefined weak
++        // references for optional RADV commands. If no public module provides
++        // one, preserve ELF's null weak-symbol behavior instead of importing it.
++        if (provider == nullptr && symbol.weak())
++            continue;
++        require(provider != nullptr, "no public SDK stub exports required symbol " + symbol.name);
+         imports.push_back({symbol.name, provider, 0, 0, static_cast<std::uint32_t>(i), {}});
+     }
