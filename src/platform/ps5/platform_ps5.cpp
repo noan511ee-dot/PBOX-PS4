@@ -19,6 +19,7 @@
 #include <arpa/inet.h>
 #include <atomic>
 #include <netinet/in.h>
+#include <sys/socket.h>
 #include <pthread.h>
 #include <pthread_np.h>
 #include <sched.h>
