@@ -56,12 +56,18 @@ if [[ $target == ps5 ]]; then
     cp "$root/ps5/compat/ps5_lfs.h" "$cache/ps5_lfs.h"
     ln -sfn "$root/tools/ps5/configure-ld.sh" "$cache/configure-ld.sh"
     flags="-target x86_64-sie-ps5 -fPIC -march=znver2 -fvisibility-nodllstorageclass=default -fno-stack-protector -fno-plt -femulated-tls -fdenormal-fp-math=ieee -isysroot $PS5_SDK -isystem $PS5_SDK/target/include -D_GNU_SOURCE -include $cache/ps5_lfs.h -ffile-prefix-map=$cache=ffmpeg -ffile-prefix-map=$HOME=~"
-    "$src/configure" "${common[@]}" \
+    if ! "$src/configure" "${common[@]}" \
         --enable-cross-compile --target-os=freebsd --arch=x86_64 \
         --cc=clang --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm \
         --ld="$cache/configure-ld.sh" \
         --extra-cflags="$flags" --extra-ldflags="" \
-        --disable-pthreads --enable-pthreads
+        --disable-pthreads --enable-pthreads; then
+        if [[ -f ffbuild/config.log ]]; then
+            echo '--- FFmpeg configure log (last 160 lines) ---' >&2
+            tail -n 160 ffbuild/config.log >&2
+        fi
+        exit 1
+    fi
 elif [[ $target == ps4 ]]; then
     toolchain=${OO_PS4_TOOLCHAIN:-$(cd "$root/ps4-toolchain" && pwd)}
     export OO_PS4_TOOLCHAIN=$toolchain
