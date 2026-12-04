@@ -1,12 +1,7 @@
 diff --git a/tooling/native/sce_module_writer.cpp b/tooling/native/sce_module_writer.cpp
 --- a/tooling/native/sce_module_writer.cpp
 +++ b/tooling/native/sce_module_writer.cpp
-@@ -703,7 +703,12 @@
-             {
-                 provider = &candidate;
-                 break;
-             }
-         }
+@@ -710,1 +710,6 @@
 -        require(provider != nullptr, "no public SDK stub exports required symbol " + symbol.name);
 +        // Mesa's generated entrypoint tables intentionally use undefined weak
 +        // references for optional RADV commands. If no public module provides
