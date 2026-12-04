@@ -104,9 +104,8 @@ bool isInstalledCopy(const std::string& dir) {
     if (::stat("/app0/eboot.bin", &running) == 0 && here.st_ino == running.st_ino) {
         return true;
     }
-    // When unjailed for native trophy sync, rootdir is set to the true system root
-    // where /app0 is not mounted at top level. The title's runtime files remain accessible
-    // via the sandbox mount (/mnt/sandbox/PPSA99810_000/app0) or standard homebrew folder.
+    // Some launchers expose the installed title through a sandbox mount rather
+    // than at /app0; recognize that same title path for safe in-place updates.
     if (::stat("/mnt/sandbox/PPSA99810_000/app0/eboot.bin", &running) == 0 && here.st_ino == running.st_ino) {
         return true;
     }

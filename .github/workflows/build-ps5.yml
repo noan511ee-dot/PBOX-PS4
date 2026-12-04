@@ -1,0 +1,209 @@
+name: Build PBOX PS5 ZIP (clean)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - v1.6.8-test
+    paths:
+      - .github/workflows/build-ps5.yml
+      - CMakeLists.txt
+      - cmake/**
+      - deps/**
+      - extern/**
+      - ps5/**
+      - src/**
+      - tools/build-ffmpeg.sh
+      - tools/ps5/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pbox-ps5-v1.6.8-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PS5_VULKAN_COMMIT: 7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc
+  PS5_PAYLOAD_SDK_REVISION: b83202be73e930050e00de0f1b4d9ec46c0391bf
+  PS5_MESA_REVISION: 1ba9874f478657ccf6da72ce55f0260164cc0bd0
+  PS5_VULKAN: ${{ github.workspace }}/PS5_Vulkan
+  PS5_PAYLOAD_SDK_FORK: ${{ github.workspace }}/PS5_PayloadSDK
+  PS5_MESA_FORK: ${{ github.workspace }}/PS5_Mesa
+  CC: clang
+  CXX: clang++
+  AR: llvm-ar
+  RANLIB: llvm-ranlib
+  BUILD_JOBS: 2
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+jobs:
+  build-ps5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Check out PBOX source and submodules
+        uses: actions/checkout@v4
+        with:
+          ref: v1.6.8-test
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Check out pinned PS5_Vulkan toolchain
+        uses: actions/checkout@v4
+        with:
+          repository: mihawk-99/PS5_Vulkan
+          ref: ${{ env.PS5_VULKAN_COMMIT }}
+          path: PS5_Vulkan
+          fetch-depth: 1
+
+      - name: Check out the exact payload SDK fork revision
+        uses: actions/checkout@v4
+        with:
+          repository: mihawk-99/PS5_PayloadSDK
+          ref: ${{ env.PS5_PAYLOAD_SDK_REVISION }}
+          path: PS5_PayloadSDK
+          fetch-depth: 1
+
+      - name: Check out the exact PS5 Mesa revision
+        uses: actions/checkout@v4
+        with:
+          repository: mihawk-99/PS5_Mesa
+          ref: ${{ env.PS5_MESA_REVISION }}
+          path: PS5_Mesa
+          fetch-depth: 1
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential git make cmake pkg-config curl wget unzip zip rsync ccache \
+            clang-18 llvm-18 llvm-18-dev lld-18 libclang-18-dev \
+            nasm zlib1g-dev libdrm-dev libelf-dev libexpat1-dev libzstd-dev \
+            libffi-dev libxml2-dev libwayland-dev wayland-protocols \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev \
+            libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev \
+            libxfixes-dev libxrandr-dev libxshmfence-dev libxkbcommon-dev libxxf86vm-dev \
+            flex bison glslang-tools spirv-tools python3 python3-mako python3-ply \
+            python3-yaml python3-pycparser python3-packaging
+
+      - name: Install current Meson and Ninja
+        uses: astral-sh/setup-uv@v5
+      - run: |
+          uv tool install meson
+          uv tool install ninja
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Select Clang 18 tool names
+        run: |
+          mkdir -p "$RUNNER_TEMP/ps5-toolbin"
+          ln -sf "$(command -v clang-18)" "$RUNNER_TEMP/ps5-toolbin/clang"
+          ln -sf "$(command -v clang++-18)" "$RUNNER_TEMP/ps5-toolbin/clang++"
+          ln -sf "$(command -v llvm-ar-18)" "$RUNNER_TEMP/ps5-toolbin/llvm-ar"
+          ln -sf "$(command -v llvm-ranlib-18)" "$RUNNER_TEMP/ps5-toolbin/llvm-ranlib"
+          ln -sf "$(command -v llvm-nm-18)" "$RUNNER_TEMP/ps5-toolbin/llvm-nm"
+          echo "$RUNNER_TEMP/ps5-toolbin" >> "$GITHUB_PATH"
+
+      - name: Restore SDK, RADV, compiler, and CMake caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            PS5_Vulkan/.deps/native
+            PS5_Vulkan/.deps/work
+            PS5_Vulkan/build/host
+            PS5_Vulkan/runtime/libc.prx
+            build-ps5
+            .ccache
+            ~/.cache/xcloud-ps5/ffmpeg-ps5
+          key: pbox-ps5-${{ runner.os }}-${{ env.PS5_VULKAN_COMMIT }}-${{ env.PS5_PAYLOAD_SDK_REVISION }}-${{ env.PS5_MESA_REVISION }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'tools/build-ffmpeg.sh', 'deps/ffmpeg/**') }}
+          restore-keys: |
+            pbox-ps5-${{ runner.os }}-${{ env.PS5_VULKAN_COMMIT }}-${{ env.PS5_PAYLOAD_SDK_REVISION }}-${{ env.PS5_MESA_REVISION }}-
+
+      - name: Bootstrap pinned SDK, RADV, native linker, and runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PS5_PAYLOAD_SDK="$PS5_VULKAN/.deps/native/ps5-payload-sdk"
+          eval "$(bash "$PS5_VULKAN/tools/setup-native-dependencies.sh")"
+          test "$SDK_ROOT" = "$PS5_PAYLOAD_SDK"
+          test "$(cat "$PS5_PAYLOAD_SDK/.ps5-sdk-revision")" = "$PS5_PAYLOAD_SDK_REVISION"
+          bash "$PS5_VULKAN/tools/rebuild-libc.sh"
+          mkdir -p "$PS5_VULKAN/build/host"
+          install -m 0755 "$PS5_VULKAN/build/runtime-shim/ps5-native-tool" \
+            "$PS5_VULKAN/build/host/ps5-native-tool"
+          bash "$PS5_VULKAN/tools/build-radv.sh" release
+          test -x "$PS5_PAYLOAD_SDK/bin/prospero-lld"
+          test -f "$PS5_VULKAN/.deps/native/radv-release/lib/libvulkan_radeon.ps5.a"
+          grep -Fxq "revision: $PS5_MESA_REVISION" "$PS5_VULKAN/.deps/native/radv-release/PROVENANCE.txt"
+          grep -Fxq "sdk: $PS5_PAYLOAD_SDK_REVISION" "$PS5_VULKAN/.deps/native/radv-release/PROVENANCE.txt"
+          test -s "$PS5_VULKAN/runtime/libc.prx"
+          test -x "$PS5_VULKAN/build/host/ps5-native-tool"
+
+      - name: Configure clean PS5 build
+        run: |
+          cmake -S . -B build-ps5 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/ps5.toolchain.cmake \
+            -DPS5_VULKAN="$PS5_VULKAN" \
+            -DPS5_CLANG="$RUNNER_TEMP/ps5-toolbin/clang" \
+            -DPS5_CLANGXX="$RUNNER_TEMP/ps5-toolbin/clang++" \
+            -DPS5_AR="$RUNNER_TEMP/ps5-toolbin/llvm-ar" \
+            -DPS5_RANLIB="$RUNNER_TEMP/ps5-toolbin/llvm-ranlib" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build xcloud_app and link eboot.bin
+        run: |
+          cmake --build build-ps5 --target xcloud_app --parallel 2
+          XC_VERSION=v1.6.8 bash tools/ps5/link.sh build-ps5
+          test -s build-ps5/eboot.bin
+          if grep -aE 'PSBox_Trophies\.elf|/loadpayload:' build-ps5/eboot.bin; then
+            echo 'Forbidden trophy payload loader string in eboot.bin' >&2
+            exit 1
+          fi
+
+      - name: Package and validate clean PPSA99810 ZIP
+        run: |
+          set -euo pipefail
+          export XC_VERSION=v1.6.8
+          export PS5_MESA="$PS5_MESA_FORK"
+          bash tools/ps5/package.sh build-ps5 build-ps5/pkg
+          app=build-ps5/pkg/PPSA99810
+          test -s "$app/eboot.bin"
+          test -s "$app/sce_sys/param.json"
+          test -s "$app/sce_sys/icon0.png"
+          test -s "$app/sce_module/libc.prx"
+          test ! -e "$app/assets/PSBox_Trophies.elf"
+          chmod 0755 "$app/eboot.bin"
+          find "$app" -type d -exec chmod 0755 {} +
+          mkdir -p dist
+          (cd build-ps5/pkg && zip -qr "$GITHUB_WORKSPACE/dist/PBOX-PS5-v1.6.8.zip" PPSA99810)
+          unzip -t dist/PBOX-PS5-v1.6.8.zip
+          python3 - <<'PY'
+          import json, zipfile
+          path = 'dist/PBOX-PS5-v1.6.8.zip'
+          with zipfile.ZipFile(path) as z:
+              names = z.namelist()
+              assert 'PPSA99810/eboot.bin' in names
+              assert 'PPSA99810/sce_sys/param.json' in names
+              assert 'PPSA99810/sce_sys/icon0.png' in names
+              assert 'PPSA99810/sce_module/libc.prx' in names
+              assert not any('PSBox_Trophies' in n or 'payload_patch_test' in n for n in names)
+              assert not any(n.lower().endswith('.elf') and n != 'PPSA99810/eboot.bin' for n in names)
+              assert all(n.startswith('PPSA99810/') for n in names)
+              meta = json.loads(z.read('PPSA99810/sce_sys/param.json'))
+              assert meta['titleId'] == 'PPSA99810', meta
+          print(f'Validated {path}: {len(names)} files; no trophy payload.')
+          PY
+          sha256sum dist/PBOX-PS5-v1.6.8.zip > dist/PBOX-PS5-v1.6.8.zip.sha256
+          ls -lh dist/PBOX-PS5-v1.6.8.zip*
+
+      - name: Upload PS5 ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PBOX-PS5-v1.6.8
+          path: |
+            dist/PBOX-PS5-v1.6.8.zip
+            dist/PBOX-PS5-v1.6.8.zip.sha256
+          if-no-files-found: error
+          retention-days: 30

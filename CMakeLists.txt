@@ -189,7 +189,7 @@ if(XCLOUD_PS5)
         src/input/pad_usb_ps5.cpp
         src/media/audio_out_ps5.cpp
         src/media/audio_in_ps5.cpp
-        src/platform/ps5/trophy_backend_ps5.cpp
+        src/trophy/trophy_backend_null.cpp
     )
     target_sources(xcloud_core PRIVATE src/platform/posix_common.cpp)
     target_include_directories(xcloud_app PRIVATE "${PS5_RADV}/include")

@@ -221,6 +221,19 @@ bool TrophySyncEngine::syncTitleAchievements(const std::string& xblAuth, const s
                                              bool fetchTrophyIcons,
                                              int expectedEarned,
                                              int expectedGamerscore) {
+#if defined(XCLOUD_PS5)
+    (void)xblAuth;
+    (void)xuid;
+    (void)xboxTitleId;
+    (void)titleName;
+    (void)tileUrl;
+    (void)fetchTrophyIcons;
+    (void)expectedEarned;
+    (void)expectedGamerscore;
+    newlyUnlocked = 0;
+    err = "Trophy synchronization is disabled in the PS5 client.";
+    return false;
+#else
     newlyUnlocked = 0;
     if (xblAuth.empty()) {
         err = "xblAuth empty";
@@ -585,6 +598,7 @@ bool TrophySyncEngine::syncTitleAchievements(const std::string& xblAuth, const s
 
     platform::writeFileAtomic(cacheFile, out.dump());
     return true;
+#endif
 }
 
 bool TrophySyncEngine::pollActiveStream(const std::string& xblAuth, const std::string& xuid,
@@ -600,6 +614,19 @@ bool TrophySyncEngine::syncAllAccountTrophies(const std::string& xblAuth, const 
                                              const std::function<void(int done, int total, const std::string& title)>& progressCb,
                                              bool forceFetchMissingIcons,
                                              const std::function<bool(const std::string& xboxTitleId, const std::string& titleName)>& isTitleEnabled) {
+#if defined(XCLOUD_PS5)
+    (void)xblAuth;
+    (void)xuid;
+    (void)ownedGames;
+    (void)cancelCheck;
+    (void)progressCb;
+    (void)forceFetchMissingIcons;
+    (void)isTitleEnabled;
+    totalTitles = 0;
+    totalTrophies = 0;
+    err = "Trophy synchronization is disabled in the PS5 client.";
+    return false;
+#else
     (void)forceFetchMissingIcons;
     totalTitles = 0;
     totalTrophies = 0;
@@ -811,9 +838,15 @@ bool TrophySyncEngine::syncAllAccountTrophies(const std::string& xblAuth, const 
 
     XC_LOGI("trophy back-sync: completed. %d titles checked, %d trophies unlocked.", totalTitles, totalTrophies);
     return true;
+#endif
 }
 
 bool TrophySyncEngine::removeAllTrophies(int& removedCount, std::string& err) {
+#if defined(XCLOUD_PS5)
+    removedCount = 0;
+    err = "Trophy operations are disabled in the PS5 client.";
+    return false;
+#else
     removedCount = 0;
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -899,6 +932,7 @@ bool TrophySyncEngine::removeAllTrophies(int& removedCount, std::string& err) {
 
     XC_LOGI("trophy sync engine: removeAllTrophies removed %d titles", removedCount);
     return true;
+#endif
 }
 
 TrophySyncEngine& syncEngine() {
@@ -1500,6 +1534,9 @@ void trophyThreadMain() {
 } // namespace
 
 void startTrophyThread() {
+#if defined(XCLOUD_PS5)
+    return;
+#else
     std::lock_guard<std::mutex> lock(g_trophyLifecycleMutex);
     if (g_trophyThreadRunning.load()) return;
     if (g_trophyThread.joinable()) {
@@ -1514,9 +1551,14 @@ void startTrophyThread() {
         g_trophyThreadRunning.store(false);
         XC_LOGW("trophy thread: failed to start thread");
     }
+#endif
 }
 
 bool stopTrophyThread(uint32_t timeoutMs) {
+#if defined(XCLOUD_PS5)
+    (void)timeoutMs;
+    return true;
+#else
     std::lock_guard<std::mutex> lock(g_trophyLifecycleMutex);
     if (!g_trophyThreadRunning.load() && !g_trophyThread.joinable()) return true;
     g_trophyStopRequested.store(true);
@@ -1537,22 +1579,39 @@ bool stopTrophyThread(uint32_t timeoutMs) {
         g_trophyTitlesTotal.store(0);
     }
     return !g_trophyThreadRunning.load();
+#endif
 }
 
 void resumeTrophySync() {
+#if defined(XCLOUD_PS5)
+    return;
+#else
     g_trophyQueueCv.notify_all();
+#endif
 }
 
 void requestTrophySync(bool forceFetchIcons) {
+#if defined(XCLOUD_PS5)
+    (void)forceFetchIcons;
+    return;
+#else
     g_trophyCancelRequested.store(false);
     g_trophyForceFetchPending.store(forceFetchIcons);
     g_trophyBatchSyncPending.store(true);
     g_trophyQueueCv.notify_one();
+#endif
 }
 
 void requestTrophySync(const std::string& xblAuth, const std::string& xuid,
                        const std::vector<ui::GameTile>& ownedGames,
                        bool forceFetchIcons) {
+#if defined(XCLOUD_PS5)
+    (void)xblAuth;
+    (void)xuid;
+    (void)ownedGames;
+    (void)forceFetchIcons;
+    return;
+#else
     {
         std::lock_guard<std::mutex> lock(g_batchParamMutex);
         g_explicitAuth = xblAuth;
@@ -1561,9 +1620,13 @@ void requestTrophySync(const std::string& xblAuth, const std::string& xuid,
         g_hasExplicitParams = true;
     }
     requestTrophySync(forceFetchIcons);
+#endif
 }
 
 void cancelTrophySync() {
+#if defined(XCLOUD_PS5)
+    return;
+#else
     g_trophyCancelRequested.store(true);
     {
         std::lock_guard<std::mutex> lock(g_trophyQueueMutex);
@@ -1572,9 +1635,13 @@ void cancelTrophySync() {
         g_trophyTitlesTotal.store(0);
     }
     g_trophyQueueCv.notify_all();
+#endif
 }
 
 void requestRemoveTrophies() {
+#if defined(XCLOUD_PS5)
+    return;
+#else
     g_trophyCancelRequested.store(true);
     {
         std::lock_guard<std::mutex> lock(g_trophyQueueMutex);
@@ -1586,11 +1653,20 @@ void requestRemoveTrophies() {
         g_trophyUrgentQueue.push_back(std::move(task));
     }
     g_trophyQueueCv.notify_all();
+#endif
 }
 
 bool dispatchStreamPoll(const std::string& xblAuth, const std::string& xuid,
                         const std::string& xboxTitleId, const std::string& titleName,
                         const std::string& tileUrl) {
+#if defined(XCLOUD_PS5)
+    (void)xblAuth;
+    (void)xuid;
+    (void)xboxTitleId;
+    (void)titleName;
+    (void)tileUrl;
+    return false;
+#else
     if (xboxTitleId.empty() || xblAuth.empty()) return false;
 
     if (!g_trophyThreadRunning.load()) {
@@ -1618,6 +1694,7 @@ bool dispatchStreamPoll(const std::string& xblAuth, const std::string& xuid,
     }
     g_trophyQueueCv.notify_one();
     return true;
+#endif
 }
 
 bool isSyncing() {
