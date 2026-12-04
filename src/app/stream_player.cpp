@@ -75,6 +75,35 @@ struct StreamPlayer::Impl {
     int reconnectAttempts = 0;
     uint64_t reconnectRetryAtMs = 0;
     std::atomic<uint32_t> reconnects{0};
+    // reconnect()'s own network calls (the cloud session-state query, then
+    // the new WebRTC handshake) used to run right on the worker thread that
+    // also drives tick()'s pipeline watchdog and the once-a-second stats/UI
+    // update (worker_stream.cpp). By the time those calls run, the old
+    // session and its buffered frames are already gone, so if either call
+    // stalled, the screen stayed frozen on the last picture with nothing
+    // left running to notice or recover it: the app looked dead with no
+    // further log line (issue #317; the watch thread added there only
+    // detects this, it doesn't prevent it). They now run on a helper
+    // thread that tick() starts and polls without ever waiting on it.
+    struct ReconnectJob {
+        platform::Thread thread;
+        std::atomic<bool> inFlight{false};  // a helper thread is running, or finished with an unread result
+        std::atomic<bool> done{false};      // the fields below are ready (happens-before guarded by this flag)
+        uint64_t startedMs = 0;
+        int attempt = 0;
+        bool ok = false;        // a new session was negotiated and is ready to install
+        bool deferred = false;  // not ready yet (still provisioning): not a failure, just try later
+        bool fatal = false;     // the session is gone for good; end() with fatalReason
+        bool stuckLogged = false;  // the "still waiting" warning below, logged once per attempt
+        std::string err, fatalReason;
+        std::shared_ptr<stream::StreamSession> next;
+    } reconnectJob;
+    // tick() warns once if a single attempt is still waiting on the helper
+    // thread after this long, so a hung network call shows up in the log
+    // instead of just a silent gap; tick() itself never waits on it; it is
+    // free to keep running (and to install the result) whenever the helper
+    // thread finishes, however long that takes.
+    static constexpr uint64_t kReconnectAttemptTimeoutMs = 15000;
     uint64_t lastRtpPackets = 0, lastAudioPackets = 0;
     int silentTicks = 0;
     uint64_t lastSilenceKeyframeMs = 0;
@@ -1176,7 +1205,9 @@ struct StreamPlayer::Impl {
         return true;
     }
 
-    // One reconnection attempt (worker thread, from tick()).
+    // Drives one reconnection attempt (worker thread, from tick()); never
+    // blocks. Either starts a helper thread for the next attempt, or (while
+    // one is already running) checks whether it has finished yet.
     void reconnect() {
         if (reconnects.load() >= 60) {
             XC_LOGE("stream recovery limit reached after 60 successful reconnects");
@@ -1184,6 +1215,52 @@ struct StreamPlayer::Impl {
             return;
         }
         const uint64_t now = platform::nowMs();
+
+        if (reconnectJob.inFlight) {
+            if (!reconnectJob.done) {
+                // Nothing to wait on here: the helper thread (still running
+                // in the background) is what's waiting on the network, not
+                // this call. tick(), the stats line and everything else
+                // keep running every second regardless of how long it takes.
+                if (!reconnectJob.stuckLogged && now - reconnectJob.startedMs >= kReconnectAttemptTimeoutMs) {
+                    reconnectJob.stuckLogged = true;
+                    XC_LOGW("reconnect %d: still waiting on the network after %llu ms",
+                            reconnectJob.attempt, static_cast<unsigned long long>(now - reconnectJob.startedMs));
+                }
+                return;
+            }
+            if (reconnectJob.thread.joinable()) reconnectJob.thread.join();
+            reconnectJob.inFlight = false;
+            if (reconnectJob.fatal) {
+                end(reconnectJob.fatalReason);
+                return;
+            }
+            if (!reconnectJob.ok) {
+                XC_LOGW("reconnect %d: %s", reconnectJob.attempt, reconnectJob.err.c_str());
+                if (!reconnectJob.deferred) {
+                    const unsigned exponent = static_cast<unsigned>(std::min(reconnectAttempts - 1, 4));
+                    reconnectRetryAtMs = now + (500u << exponent);  // 500 ms up to a capped 8 s
+                }
+                return;  // stays `reconnecting`; tried again once reconnectRetryAtMs passes
+            }
+            {
+                std::lock_guard<std::mutex> lock(sessionMutex);
+                session = reconnectJob.next;
+            }
+            reconnectJob.next.reset();
+            resetProgressWatch(now);
+            updateMicState();
+            XC_LOGI("reconnected after %d attempt(s)", reconnectJob.attempt);
+            reconnectAttempts = 0;
+            reconnectRetryAtMs = 0;
+            lastSilenceKeyframeMs = 0;
+            ++reconnects;
+            keyframeWanted = true;
+            reconnecting = false;
+            platform::notify(ui::tr(ui::Str::Reconnected));
+            return;
+        }
+
         if (now < reconnectRetryAtMs) return;
         reconnectRetryAtMs = 0;
         if (reconnectAttempts == 0) platform::notify(ui::tr(ui::Str::Reconnecting));
@@ -1191,31 +1268,11 @@ struct StreamPlayer::Impl {
             end("the connection was lost and couldn't be restored");
             return;
         }
-        auto deferFailedRetry = [this] {
-            const unsigned exponent = static_cast<unsigned>(std::min(reconnectAttempts - 1, 4));
-            reconnectRetryAtMs = platform::nowMs() + (500u << exponent);  // 500 ms up to a capped 8 s
-        };
-        // Only while the cloud session is still there to connect to.
-        xcloud::SessionStatus status;
-        std::string err;
-        if (!gssv.sessionState(status, err)) {
-            XC_LOGW("reconnect %d: no session state (%s)", reconnectAttempts, err.c_str());
-            deferFailedRetry();
-            return;  // the network may not be back yet
-        }
-        if (status.state == xcloud::SessionState::Provisioning ||
-            status.state == xcloud::SessionState::WaitingForResources) {
-            // Being set up again: wait. A home Xbox's session that dropped
-            // stays there for good: a new session is started instead (the
-            // caller does it; the game goes on on the console meanwhile).
-            XC_LOGI("reconnect %d: session %s, waiting", reconnectAttempts, status.raw.c_str());
-            if (gssv.isHome() && reconnectAttempts >= 4) end("the connection was lost and couldn't be restored");
-            return;
-        }
-        if (status.state != xcloud::SessionState::Provisioned && status.state != xcloud::SessionState::ReadyToConnect) {
-            end("the session ended on the server while reconnecting (" + status.raw + ")");
-            return;
-        }
+
+        // Tear down the dead session and its buffered frames right away:
+        // local and fast, no network. Presenting them after a reconnect
+        // could decode against reference pictures the new session doesn't
+        // have, and this must not wait on the slow steps below.
         std::shared_ptr<stream::StreamSession> old;
         {
             std::lock_guard<std::mutex> lock(sessionMutex);
@@ -1223,9 +1280,6 @@ struct StreamPlayer::Impl {
         }
         if (old) old->close();
         old.reset();
-        // Do not present frames from the dead connection after a reconnect.
-        // They can be decoded with an incompatible reference picture and add
-        // visible hitching while the new WebRTC session is negotiating.
         {
             std::lock_guard<std::mutex> lock(mutex);
             frames.clear();
@@ -1236,45 +1290,78 @@ struct StreamPlayer::Impl {
             audioPackets_.clear();
         }
         audioCv.notify_all();
+
         stream::StreamOptions opts = options;
         opts.connectTimeoutMs = 8000;
-        std::shared_ptr<stream::StreamSession> next;
-        try {
-            next = std::make_shared<stream::StreamSession>(gssv, callbacks, opts);
-            resetProgressWatch(platform::nowMs());
-            // Cleared first: the new session's own failure must count again.
-            reconnecting = false;
-            if (!next->start(err)) {
-                XC_LOGW("reconnect %d failed: %s", reconnectAttempts, err.c_str());
-                deferFailedRetry();
-                reconnecting = true;
-                return;
-            }
-        } catch (const std::exception& e) {
-            err = std::string("reconnect exception: ") + e.what();
-            XC_LOGW("reconnect %d failed: %s", reconnectAttempts, err.c_str());
-            deferFailedRetry();
-            reconnecting = true;
-            return;
-        } catch (...) {
-            err = "reconnect exception: unknown exception";
-            XC_LOGW("reconnect %d failed: %s", reconnectAttempts, err.c_str());
-            deferFailedRetry();
-            reconnecting = true;
+        reconnectJob.attempt = reconnectAttempts;
+        reconnectJob.startedMs = now;
+        reconnectJob.done = false;
+        reconnectJob.ok = false;
+        reconnectJob.deferred = false;
+        reconnectJob.fatal = false;
+        reconnectJob.stuckLogged = false;
+        reconnectJob.err.clear();
+        reconnectJob.fatalReason.clear();
+        reconnectJob.next.reset();
+        const int attempt = reconnectJob.attempt;
+        // Everything that can touch the network (the cloud session-state
+        // query, then the WebRTC handshake) happens here, off the worker
+        // thread: this is the part that used to be able to hang the app.
+        bool started = platform::startThread(
+            reconnectJob.thread,
+            [this, opts, attempt] {
+                xcloud::SessionStatus status;
+                std::string err;
+                if (!gssv.sessionState(status, err)) {
+                    reconnectJob.err = "no session state (" + err + "); the network may not be back yet";
+                    reconnectJob.done = true;
+                    return;
+                }
+                if (status.state == xcloud::SessionState::Provisioning ||
+                    status.state == xcloud::SessionState::WaitingForResources) {
+                    // Being set up again: wait. A home Xbox's session that
+                    // dropped stays there for good: a new session is started
+                    // instead (the caller does it; the game goes on on the
+                    // console meanwhile).
+                    reconnectJob.err = "session " + status.raw + ", waiting";
+                    reconnectJob.deferred = true;
+                    if (gssv.isHome() && attempt >= 4) {
+                        reconnectJob.fatal = true;
+                        reconnectJob.fatalReason = "the connection was lost and couldn't be restored";
+                    }
+                    reconnectJob.done = true;
+                    return;
+                }
+                if (status.state != xcloud::SessionState::Provisioned &&
+                    status.state != xcloud::SessionState::ReadyToConnect) {
+                    reconnectJob.fatal = true;
+                    reconnectJob.fatalReason = "the session ended on the server while reconnecting (" + status.raw + ")";
+                    reconnectJob.done = true;
+                    return;
+                }
+                try {
+                    auto next = std::make_shared<stream::StreamSession>(gssv, callbacks, opts);
+                    if (!next->start(err)) {
+                        reconnectJob.err = err;
+                    } else {
+                        reconnectJob.next = std::move(next);
+                        reconnectJob.ok = true;
+                    }
+                } catch (const std::exception& e) {
+                    reconnectJob.err = std::string("reconnect exception: ") + e.what();
+                } catch (...) {
+                    reconnectJob.err = "reconnect exception: unknown exception";
+                }
+                reconnectJob.done = true;
+            },
+            256u << 10);
+        if (!started) {
+            XC_LOGW("reconnect %d: could not start the reconnect thread", reconnectAttempts);
+            const unsigned exponent = static_cast<unsigned>(std::min(reconnectAttempts - 1, 4));
+            reconnectRetryAtMs = now + (500u << exponent);
             return;
         }
-        {
-            std::lock_guard<std::mutex> lock(sessionMutex);
-            session = next;
-        }
-        updateMicState();
-        XC_LOGI("reconnected after %d attempt(s)", reconnectAttempts);
-        reconnectAttempts = 0;
-        reconnectRetryAtMs = 0;
-        lastSilenceKeyframeMs = 0;
-        ++reconnects;
-        keyframeWanted = true;
-        platform::notify(ui::tr(ui::Str::Reconnected));
+        reconnectJob.inFlight = true;
     }
 
     // Returns true when a snapshot was taken: the caller then saves what the
@@ -1395,7 +1482,10 @@ struct StreamPlayer::Impl {
     // monotonic clock, while stream::clockMs() remains for frame metadata.
     void tick() {
         if (!running) return;
-        if (reconnecting) return reconnect();
+        if (reconnecting) {
+            reconnect();
+            return;
+        }
         auto s = current();
         if (!s) return;
         s->tick();
@@ -1498,6 +1588,12 @@ struct StreamPlayer::Impl {
         // last line of the log names the thread it was waiting for.
         XC_LOGI("stream stop: closing the session");
         if (auto s = current()) s->close();
+        if (reconnectJob.inFlight) {
+            XC_LOGI("stream stop: waiting for the reconnect thread");
+            if (reconnectJob.thread.joinable()) reconnectJob.thread.join();
+            reconnectJob.inFlight = false;
+            reconnectJob.next.reset();
+        }
         XC_LOGI("stream stop: waiting for the input thread");
         if (inputThread.joinable()) inputThread.join();
         XC_LOGI("stream stop: waiting for the video thread");
