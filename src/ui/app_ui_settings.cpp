@@ -499,6 +499,8 @@ std::vector<std::string> AppUi::settingOptions(int row) const {
         if (allow1440_) out.push_back(tr(Str::ResBest));  // kResolutionOrder
     } else if (row == 32) {
         out = {tr(Str::BoostManual), tr(Str::BoostPerformance), tr(Str::BoostQuality)};
+    } else if (row == 33) {
+        for (int fps = 1; fps <= 60; ++fps) out.push_back(std::to_string(fps) + " FPS");
     } else if (row == 3) {
         // Left and right stick (the tester changes them).
         out = {std::to_string(settings_.deadzone[0]) + " %  \xC2\xB7  " + std::to_string(settings_.deadzone[1]) + " %"};
@@ -580,6 +582,7 @@ int AppUi::settingSelected(int row) const {
         return resolutionOptionIndex(settings_.resolution, allow1440_);
     }
     if (row == 32) return std::clamp(settings_.performanceMode, 0, 2);
+    if (row == 33) return std::clamp(settings_.maxVideoFps, 1, 60) - 1;
     if (row == 3 || row == 12 || row == 14 || row == 17 || row == 18 || row == 19 || row == 23 || row == 25) return 0;
     if (row == 28) return 0;
     if (row == 29) return settings_.startupAnimationEnabled ? 1 : 0;
@@ -641,6 +644,8 @@ void AppUi::applySetting(int row, int index) {
         settings_.resolution = kResolutionOrder[std::clamp(index, 0, count - 1)];
     } else if (row == 32) {
         settings_.performanceMode = std::clamp(index, 0, 2);
+    } else if (row == 33) {
+        settings_.maxVideoFps = std::clamp(index + 1, 1, 60);
     } else if (row == 3 || row == 12 || row == 14 || row == 17 || row == 18 || row == 23 || row == 25 || row == 26) {
         (void)index;  // the tester sets each stick's, the keys' and buttons' screens theirs
     } else if (row == 24) {
@@ -1022,7 +1027,7 @@ void AppUi::drawSettings(Canvas& c) {
         Str::SettingDescSyncTrophies, Str::SettingDescRemoveTrophies, Str::SettingDescAccounts,
         Str::SettingDescSharePresence, Str::SettingDescLocalPin,
         Str::SettingDescStartupAnimationEnabled, Str::SettingDescStartupAnimationChoice,
-        Str::SettingDescStartupSound, Str::SettingDescBoostMode};
+        Str::SettingDescStartupSound, Str::SettingDescBoostMode, Str::SettingDescFrameRateCap};
     const char* labels[kSettingRows] = {
         tr(Str::Language), tr(Str::Resolution), tr(Str::Region), tr(Str::Deadzone),
         tr(Str::TriggerRumble), tr(Str::ConfirmButton), tr(Str::LightBar), tr(Str::Updates),
@@ -1032,7 +1037,7 @@ void AppUi::drawSettings(Canvas& c) {
         tr(Str::SupportProject), tr(Str::VideoDecoder), tr(Str::AudioHaptics),
         tr(Str::PreviewFeatures), tr(Str::ResetSettings), tr(Str::SyncTrophies),
         tr(Str::RemoveTrophies), tr(Str::AccountManager), tr(Str::SharePresence), tr(Str::LocalPin),
-        tr(Str::StartupAnimationEnabled), tr(Str::StartupAnimationChoice), tr(Str::StartupSound), tr(Str::StreamBoostMode)};
+        tr(Str::StartupAnimationEnabled), tr(Str::StartupAnimationChoice), tr(Str::StartupSound), tr(Str::StreamBoostMode), tr(Str::FrameRateCap)};
 
     const Rect sidePanel{50, 146, 350, 856};
     const Rect mainPanel{426, 146, 1440, 856};

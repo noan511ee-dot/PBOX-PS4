@@ -70,6 +70,8 @@ public:
     // The screen shows this stream at 119.88 Hz: a couple of frames that
     // came at once are shown instead of skipped (a refresh drains them).
     void setHighRefreshOutput(bool on);
+    // Local presentation cap for decoded frames, 1..60; 60 leaves the pipeline uncapped.
+    void setMaxPresentFps(int fps);
     // Measurements only (autoplay "abcycle"): the hardware or the software
     // decoder from the next frame on, while streaming.
     void switchDecoder(bool hardware);

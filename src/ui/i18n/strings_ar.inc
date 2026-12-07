@@ -512,5 +512,7 @@ constexpr Column kArabic = [] {
     c[static_cast<size_t>(Str::KeyboardUnavailable)] = "تعذّر فتح لوحة مفاتيح النظام على PS4.";
     c[static_cast<size_t>(Str::KeyboardRequestPending)] = "طلبت اللعبة إدخال نص؛ ستُفتح لوحة المفاتيح الخاصة بطلبها.";
     c[static_cast<size_t>(Str::KeyboardAsciiOnly)] = "الإدخال اليدوي يدعم الأحرف الإنجليزية والأرقام والرموز الأساسية فقط.";
+    c[static_cast<size_t>(Str::FrameRateCap)] = "الحد المحلي لمعدل الإطارات";
+    c[static_cast<size_t>(Str::SettingDescFrameRateCap)] = "يحدد عدد الإطارات المفكوكة التي يعرضها الجهاز محليًا؛ لا يغيّر معدل الإطارات الذي يرسله خادم السحابة. القيمة 60 تحافظ على السلوك المعتاد.";
     return c;
 }();

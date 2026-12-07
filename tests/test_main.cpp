@@ -2,6 +2,7 @@
 // Copyright (C) 2026 RafaelNGP
 // Offline unit tests for the portable core (no network).
 #include "app/auto_deband.h"
+#include "app/frame_pacer.h"
 #include "app/library.h"
 #include "app/local_pin.h"
 #include "app/library_refresh.h"
@@ -473,6 +474,10 @@ static void testSettingsMigration() {
     CHECK(loadFrom(R"({"startupAnimation":2})").startupAnimation == 2);
     CHECK(loadFrom(R"({"startupAnimation":3})").startupAnimation == 3);
     CHECK(loadFrom(R"({"startupAnimation":99})").startupAnimation == 3);
+    CHECK(loadFrom(R"({"maxVideoFps":1})").maxVideoFps == 1);
+    CHECK(loadFrom(R"({"maxVideoFps":60})").maxVideoFps == 60);
+    CHECK(loadFrom(R"({"maxVideoFps":0})").maxVideoFps == 1);
+    CHECK(loadFrom(R"({"maxVideoFps":120})").maxVideoFps == 60);
     // One dead zone for both sticks, until each could have its own.
     auto one = loadFrom(R"({"deadzone":22})");
     CHECK(one.deadzoneLeft == 22 && one.deadzoneRight == 22);
@@ -483,11 +488,13 @@ static void testSettingsMigration() {
     xc::app::Settings custom;
     custom.lightBarMode = 1;
     custom.lightBarColour = xc::ui::rgba(0x12, 0x34, 0x56);
+    custom.maxVideoFps = 47;
     CHECK(custom.save(path));
     std::string text;
     CHECK(xc::platform::readFile(path, text) && text.find("\"#123456\"") != std::string::npos);
     xc::app::Settings back;
     CHECK(back.load(path) && back.lightBarMode == 1 && back.lightBarColour == xc::ui::rgba(0x12, 0x34, 0x56));
+    CHECK(back.maxVideoFps == 47);
     std::remove(path.c_str());
 }
 
@@ -497,6 +504,8 @@ static void testSettingsMigration() {
 // the fields it doesn't carry are left alone.
 static void testSettingsChoiceRoundTrip() {
     using namespace xc::input;
+    const auto generalRows = ui::settingsCategoryRows(0, ui::UiCaps{});
+    CHECK(std::any_of(generalRows.begin(), generalRows.end(), [](const ui::SettingsRowPos& row) { return row.row == 33; }));
     xc::app::Settings s;
     s.language = "pt-BR";
     s.resolution = "720p";
@@ -510,6 +519,7 @@ static void testSettingsChoiceRoundTrip() {
     s.videoDecoder = 1;
     s.highRefresh = true;
     s.maxBitrateMbps = 15, s.gameVolume = 150;
+    s.maxVideoFps = 30;
     assignKey(s.keyMap, KeyAction::A, 0, 'E');
     assignPadSource(s.padMap, PadFn::A, static_cast<uint8_t>(PadFn::B));
     CHECK(padMapValid(s.padMap));
@@ -555,6 +565,7 @@ static void testSettingsChoiceRoundTrip() {
     CHECK(back.sharePresence == s.sharePresence);
     CHECK(!back.startupAnimationEnabled && back.startupAnimation == 3 && !back.startupSound);
     CHECK(back.maxBitrateMbps == s.maxBitrateMbps && back.gameVolume == s.gameVolume);
+    CHECK(back.maxVideoFps == 30);
     CHECK(back.queueReadyAlert == s.queueReadyAlert && back.titlePlaytime == s.titlePlaytime);
     CHECK(back.keyMap == s.keyMap && back.padMap == s.padMap);
     CHECK(back.gyroMode == s.gyroMode && back.gyroLevel == s.gyroLevel);
@@ -2085,6 +2096,24 @@ static void testSubscriptionPlan() {
     app.chooseFilter(ui::AppUi::Filter::Plan, 0);  // My plan (Premium), with query "a": Alpha, Beta, Delta (not Gamma)
     app.typeText("a");
     CHECK(app.searchResults(10).size() == 3);
+}
+
+
+static void testFramePacer() {
+    using xc::app::FramePacer;
+    FramePacer one(1);
+    CHECK(one.shouldPresent(100));
+    CHECK(!one.shouldPresent(999999));
+    CHECK(one.shouldPresent(1000100));
+    FramePacer thirty(30);
+    CHECK(thirty.shouldPresent(0));
+    CHECK(!thirty.shouldPresent(33332));
+    CHECK(thirty.shouldPresent(33333));
+    CHECK(thirty.shouldPresent(66666));
+    FramePacer sixty(60);
+    CHECK(sixty.shouldPresent(0) && sixty.shouldPresent(1) && sixty.shouldPresent(2));
+    sixty.setFps(0);
+    CHECK(sixty.fps() == 1 && sixty.shouldPresent(5000000));
 }
 
 static void testHostPacer() {
@@ -10639,6 +10668,7 @@ int main() {
     testLibraryRefreshSchedule();
     testHomeScrollDoesNotRefreshAndPassGamesAppearInLibrary();
     testHostPacer();
+    testFramePacer();
     testSubscriptionPlan();
     testMicrosoftHost();
     testAudioEncoder();

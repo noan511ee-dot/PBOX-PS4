@@ -110,6 +110,7 @@ struct Settings {
     bool micEnabled = true;
     bool highRefresh = false;  // 119.88 Hz output (VRR where the console turns it on) while streaming
     int performanceMode = 0;   // 0 manual, 1 performance, 2 quality; PS4-compatible tiers only
+    int maxVideoFps = 60;       // local presentation cap, 1..60; 60 preserves normal behavior
     int maxBitrateMbps = 0;    // the stream's bitrate cap: 0 automatic (the tier's), else 50, 45, 40, 35, 30, 25, 20, 15, 10 or 5
     int gameVolume = 100;      // percent: 25, 50, 75, 100 or 150
     input::KeyMap keyMap = input::defaultKeyMap();  // the keys when the keyboard is a player's controller

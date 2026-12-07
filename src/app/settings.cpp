@@ -101,6 +101,7 @@ bool Settings::load(const std::string& path) {
     handheldProfile = (*j)["handheldProfile"].asBool(handheldProfile);
     maxBitrateMbps = static_cast<int>(std::clamp<int64_t>((*j)["maxBitrateMbps"].asInt(maxBitrateMbps), 0, 50));
     performanceMode = static_cast<int>(std::clamp<int64_t>((*j)["performanceMode"].asInt(performanceMode), 0, 2));
+    maxVideoFps = static_cast<int>(std::clamp<int64_t>((*j)["maxVideoFps"].asInt(maxVideoFps), 1, 60));
     gameVolume = static_cast<int>(std::clamp<int64_t>((*j)["gameVolume"].asInt(gameVolume), 0, 200));
     keyMap = keyMapFromJson((*j)["keyMap"], input::defaultKeyMap());
     padMap = readPadMapOr((*j)["padMap"], input::defaultPadMap(), "the settings");
@@ -274,6 +275,7 @@ bool Settings::save(const std::string& path) const {
     v.set("handheldProfile", handheldProfile);
     v.set("maxBitrateMbps", maxBitrateMbps);
     v.set("performanceMode", performanceMode);
+    v.set("maxVideoFps", std::clamp(maxVideoFps, 1, 60));
     v.set("gameVolume", gameVolume);
     v.set("keyMap", keyMapToJson(keyMap));
     v.set("padMap", input::padMapJson(padMap));

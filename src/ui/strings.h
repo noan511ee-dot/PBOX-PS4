@@ -521,6 +521,8 @@ enum class Str {
     KeyboardUnavailable,
     KeyboardRequestPending,
     KeyboardAsciiOnly,
+    FrameRateCap,
+    SettingDescFrameRateCap,
     Count
 };
 

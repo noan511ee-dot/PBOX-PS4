@@ -512,4 +512,6 @@ constexpr Column kEnglish = {
     "The PS4 system keyboard could not be opened.", // KeyboardUnavailable
     "The game requested its own text input; its system keyboard will open instead.", // KeyboardRequestPending
     "Manual keyboard entry supports English letters, numbers, and basic ASCII symbols only.", // KeyboardAsciiOnly
+    "Local frame-rate cap", // FrameRateCap
+    "Limits how often decoded frames are shown on this console; it does not change the cloud server’s source frame rate. 60 keeps the normal output behavior.", // SettingDescFrameRateCap
 };

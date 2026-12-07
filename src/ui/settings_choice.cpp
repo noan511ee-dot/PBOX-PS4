@@ -32,6 +32,7 @@ SettingsChoice choiceFromSettings(const app::Settings& s) {
     c.highRefresh = s.highRefresh;
     c.maxBitrateMbps = s.maxBitrateMbps;
     c.performanceMode = s.performanceMode;
+    c.maxVideoFps = std::clamp(s.maxVideoFps, 1, 60);
     c.gameVolume = s.gameVolume;
     c.queueReadyAlert = s.queueReadyAlert;
     c.previewFeatures = s.previewFeatures;
@@ -75,6 +76,7 @@ void applyChoice(const SettingsChoice& c, app::Settings& s) {
     s.highRefresh = c.highRefresh;
     s.maxBitrateMbps = c.maxBitrateMbps;
     s.performanceMode = std::clamp(c.performanceMode, 0, 2);
+    s.maxVideoFps = std::clamp(c.maxVideoFps, 1, 60);
     s.gameVolume = c.gameVolume;
     s.queueReadyAlert = c.queueReadyAlert;
     s.previewFeatures = c.previewFeatures;

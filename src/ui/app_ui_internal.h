@@ -255,9 +255,9 @@ std::vector<SettingsRowPos> filterRows(const int (&order)[N], const bool (&group
 // Xbox-style Settings navigation: real PBOX settings are grouped into a
 // sidebar, while the stable row IDs continue to drive the existing actions.
 constexpr int kSettingsCategoryCount = 6;
-constexpr int kSettingsCategoryRowCounts[kSettingsCategoryCount] = {7, 4, 7, 9, 4, 1};
+constexpr int kSettingsCategoryRowCounts[kSettingsCategoryCount] = {8, 4, 7, 9, 4, 1};
 constexpr int kSettingsCategoryRows[kSettingsCategoryCount][9] = {
-    {1, 2, 9, 10, 18, 20, 27, -1, -1},       // General / streaming and network
+    {1, 2, 9, 10, 18, 20, 27, 33, -1},      // General / streaming and network
     {26, 8, 17, 28, -1, -1, -1, -1, -1},     // Account
     {7, 23, 24, 25, 29, 30, 31, -1, -1},     // System / startup
     {14, 12, 3, 4, 15, 5, 6, 16, 21},         // Devices & connections
@@ -278,7 +278,7 @@ inline std::vector<SettingsRowPos> settingsCategoryRows(int category, const UiCa
     const auto visible = visibleSettingsRows(caps);
     for (int i = 0; i < kSettingsCategoryRowCounts[category]; ++i) {
         const int row = kSettingsCategoryRows[category][i];
-        const bool available = (row >= 29 && row <= 31) || row == 26 || std::any_of(visible.begin(), visible.end(), [row](const SettingsRowPos& p) {
+        const bool available = (row >= 29 && row <= 31) || row == 26 || row == 33 || std::any_of(visible.begin(), visible.end(), [row](const SettingsRowPos& p) {
                                    return p.row == row;
                                });
         if (available) out.push_back({row, false});

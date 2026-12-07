@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 RafaelNGP
 #include "app/stream_player.h"
+#include "app/frame_pacer.h"
 
 #include "app/stream_metrics.h"
 #include "display/display.h"
@@ -189,6 +190,7 @@ struct StreamPlayer::Impl {
     media::AudioIn audioIn;
     media::AudioEncoder audioEncoder;
     std::atomic<bool> highRefreshOutput{false};  // setHighRefreshOutput()
+    std::atomic<int> maxPresentFps{60};          // local cap, never affects decode
     std::atomic<bool> legacy{false};             // setLegacyTuning()
     std::atomic<int> decoderSwitch{-1};          // switchDecoder(): 0 software, 1 hardware
     std::atomic<bool> micEnabled{true};
@@ -714,6 +716,7 @@ struct StreamPlayer::Impl {
         // Keep reusable snapshots for the asynchronous presenter.
         std::vector<uint8_t> asyncY, asyncU, asyncV;
         bool lagAwaitingIdr = false;
+        FramePacer framePacer(maxPresentFps.load());
         // Display latency: from the frame's arrival (and from its first
         // packet) to the TV, once the GPU says it is on the screen.
         auto noteShown = [&] {
@@ -854,6 +857,12 @@ struct StreamPlayer::Impl {
                 ++qpCount;
             }
             pictureSize = (static_cast<uint32_t>(pic.width) << 16) | static_cast<uint32_t>(pic.height);
+            const int requestedFps = std::clamp(maxPresentFps.load(), 1, 60);
+            if (framePacer.fps() != requestedFps) framePacer.setFps(requestedFps);
+            if (!framePacer.shouldPresent(platform::nowUs())) {
+                ++droppedFrames;
+                continue;
+            }
             if (useAsyncPresent) {
                 const size_t yBytes = static_cast<size_t>(pic.strideY) * static_cast<size_t>(pic.height);
                 const size_t uvH = (static_cast<size_t>(pic.height) + 1) / 2;
@@ -1845,6 +1854,11 @@ void StreamPlayer::switchDecoder(bool hardware) { impl_->decoderSwitch = hardwar
 void StreamPlayer::setLegacyTuning(bool on) {
     impl_->legacy = on;
     if (on) XC_LOGI("stream: legacy tuning (measurement baseline)");
+}
+
+void StreamPlayer::setMaxPresentFps(int fps) {
+    impl_->maxPresentFps = std::clamp(fps, 1, 60);
+    XC_LOGI("video: local presentation cap set to %d fps (source rate is server-controlled)", impl_->maxPresentFps.load());
 }
 
 void StreamPlayer::setHighRefreshOutput(bool on) {

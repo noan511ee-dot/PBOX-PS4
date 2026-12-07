@@ -403,6 +403,7 @@ void StreamScreen::update(const input::ControllerState& pad, ui::NavInput nav, b
         media::audioSetVoiceRouting(g_settings.voiceRouting);
         if (g_player) {
             g_player->setHighRefreshOutput(highRefresh_);
+            g_player->setMaxPresentFps(g_settings.maxVideoFps);
             g_player->setMicGain(g_settings.micGainFactor());
         }
 
