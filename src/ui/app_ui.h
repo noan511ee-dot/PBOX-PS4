@@ -759,6 +759,12 @@ private:
     mutable bool libLayoutValid_ = false;
     bool searching_ = false;  // the search of `tab_` is open
     std::vector<GameTile> gamePassPool_, libraryPool_, results_;
+    struct SearchText {
+        std::string name;
+        std::string metadata;
+        bool metadataReady = false;
+    };
+    std::unordered_map<const GameTile*, SearchText> searchTextCache_;
     std::string query_;
     std::unordered_map<std::string, Image> tileTrim_;  // home tiles without their bottom strip
     int navFocus_ = -1;  // the header button the pad is on (-1: the rows have the focus)

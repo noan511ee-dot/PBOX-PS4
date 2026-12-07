@@ -6264,6 +6264,23 @@ static void testSearchByPublisherAndGenre() {
     auto titleBeforeMetadata = search("minecraft");
     CHECK(titleBeforeMetadata.size() == 2);
     CHECK(titleBeforeMetadata.size() < 2 || titleBeforeMetadata[0].first == "Minecraft Dungeons");
+
+    // A catalog refresh replaces the search pool and must not retain stale folded metadata.
+    {
+        ui::Fonts fonts{};
+        ui::ImageCache images([] {});
+        ui::AppUi app(fonts, images);
+        app.setSearchPools({minecraft}, {});
+        app.showFilteredSearch(ui::Tab::GamePass, false, 0, "", 0, -1);
+        app.typeText("mojang");
+        CHECK(app.searchResults(10).size() == 1);
+        minecraft.publisher = "Different Publisher";
+        app.setSearchPools({minecraft}, {});
+        app.setSearchQuery("different");
+        CHECK(app.searchResults(10).size() == 1);
+        app.setSearchQuery("mojang");
+        CHECK(app.searchResults(10).empty());
+    }
 }
 
 static void testGtaViSearchAliases() {
@@ -8424,7 +8441,7 @@ static void testSizedUrl() {
     CHECK(ui::sizedUrl("https://images-eds-ssl.xboxlive.com/image.png", 100, -1) ==
           "https://images-eds-ssl.xboxlive.com/image.png");
     CHECK(ui::imageLoaderThreadsForBudget(16u << 20) == 1);
-    CHECK(ui::imageLoaderThreadsForBudget(48u << 20) == 2);  // PS4 image-cache budget
+    CHECK(ui::imageLoaderThreadsForBudget(48u << 20) == 3);  // PS4: match PS5's bounded 3-worker pool
     CHECK(ui::imageLoaderThreadsForBudget(160u << 20) == 3);
 }
 

@@ -98,7 +98,7 @@ std::string sizedUrl(std::string url, int w, int h) {
 
 size_t imageLoaderThreadsForBudget(size_t budgetBytes) {
     if (budgetBytes >= (128u << 20)) return 3;
-    if (budgetBytes >= (32u << 20)) return 2;
+    if (budgetBytes >= (32u << 20)) return 3;
     return 1;
 }
 

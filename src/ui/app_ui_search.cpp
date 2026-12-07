@@ -127,7 +127,14 @@ void AppUi::runSearch(bool keepPosition) {
         double order;     // the price now (with any discount), by the active order filter
         double discount;  // the bigger first among equal prices
         const GameTile* tile;
-        std::string foldedName;  // fold once per candidate, not on every sort comparison
+        const SearchText* searchText;
+    };
+    auto searchText = [&](const GameTile& tile) -> SearchText& {
+        auto found = searchTextCache_.find(&tile);
+        if (found != searchTextCache_.end()) return found->second;
+        SearchText fields;
+        fields.name = fold(tile.name);
+        return searchTextCache_.emplace(&tile, std::move(fields)).first->second;
     };
     std::vector<Hit> hits;
     const auto& primaryPool = tab_ == Tab::GamePass ? gamePassPool_ : libraryPool_;
@@ -161,7 +168,7 @@ void AppUi::runSearch(bool keepPosition) {
     // library card for GTA-specific queries without claiming Game Pass access.
     if (tab_ == Tab::GamePass && isGtaViQuery(words)) {
         for (const auto& t : libraryPool_) {
-            if (!isGtaViTitle(fold(t.name))) continue;
+            if (!isGtaViTitle(searchText(t).name)) continue;
             const bool duplicate = seenProducts.count(t.productId) ||
                                    (!t.titleId.empty() && seenTitles.count(t.titleId));
             if (!duplicate) {
@@ -218,20 +225,24 @@ void AppUi::runSearch(bool keepPosition) {
             // Price filters look at games to buy only.
             if (filterCheapest_ && !t.purchasable) continue;
         }
-        std::string name = fold(t.name);
+        SearchText& fields = searchText(t);
+        const std::string& name = fields.name;
         int score = 0;
         if (!words.empty()) {
             bool allName = true;
             for (const auto& w : words) allName = allName && matchSearchWord(name, w);
             const bool compactNameMatch = !allName && withoutSpaces(name).find(compact) != std::string::npos;
             if (!allName && !compactNameMatch) {
-                std::string metadata = fold(t.publisher);
-                for (const auto& category : t.categories) {
-                    if (!metadata.empty()) metadata.push_back(' ');
-                    metadata += fold(category);
+                if (!fields.metadataReady) {
+                    fields.metadata = fold(t.publisher);
+                    for (const auto& category : t.categories) {
+                        if (!fields.metadata.empty()) fields.metadata.push_back(' ');
+                        fields.metadata += fold(category);
+                    }
+                    fields.metadataReady = true;
                 }
                 const bool allSearchable = std::all_of(words.begin(), words.end(), [&](const std::string& w) {
-                    return matchSearchWord(name, w) || (!metadata.empty() && metadata.find(w) != std::string::npos);
+                    return matchSearchWord(name, w) || (!fields.metadata.empty() && fields.metadata.find(w) != std::string::npos);
                 });
                 if (!allSearchable) continue;
                 score = 4;  // title matches rank above publisher/genre matches
@@ -260,14 +271,14 @@ void AppUi::runSearch(bool keepPosition) {
         double order = 0, discount = 0;
         if (filterCheapest_) order = priced ? price->second.list : 1e12;
         if (filterCheapest_ && priced && price->second.msrp > 0) discount = 1.0 - price->second.list / price->second.msrp;
-        hits.push_back({score, order, discount, &t, std::move(name)});
+        hits.push_back({score, order, discount, &t, &fields});
     }
     bool byOrder = tab_ == Tab::Library && filterCheapest_;
     std::stable_sort(hits.begin(), hits.end(), [&](const Hit& a, const Hit& b) {
         if (byOrder && a.order != b.order) return a.order < b.order;
         if (byOrder && a.discount != b.discount) return a.discount > b.discount;
         if (a.score != b.score) return a.score < b.score;
-        return a.foldedName < b.foldedName;
+        return a.searchText->name < b.searchText->name;
     });
     size_t max = words.empty() ? kMaxFilterResults : kMaxResults;
     for (size_t i = 0; i < hits.size() && i < max; ++i) results_.push_back(*hits[i].tile);

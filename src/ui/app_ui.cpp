@@ -371,6 +371,8 @@ void AppUi::setCatalogState(std::vector<GameRow> rows, std::vector<GameTile> own
 
 void AppUi::rebuild(bool keepPosition) {
     // Caller holds mutex_.
+    // The derived lists and search pools may move or replace GameTile storage.
+    searchTextCache_.clear();
     libLayoutValid_ = false;
     const GameTile* was = libraryTile(gridFocus_);
     std::string focused = was ? was->productId : "";
@@ -1029,6 +1031,8 @@ void AppUi::syncHeroToRowsLocked(const std::string& productId, const std::string
                                  const std::vector<std::string>& categories) {
     // Caller holds mutex_.
     if (productId.empty() && titleId.empty()) return;
+    // Detail hydration can fill publisher/categories while search is open.
+    searchTextCache_.clear();
     auto updateTile = [&](GameTile& t) {
         bool match = (!productId.empty() && t.productId == productId) ||
                      (!titleId.empty() && t.titleId == titleId && (t.productId.empty() || productId.empty()));
