@@ -2,6 +2,8 @@
 // Copyright (C) 2026 RafaelNGP
 #include "ui/app_ui_internal.h"
 
+#include <unordered_set>
+
 namespace xc::ui {
 
 namespace {
@@ -125,21 +127,32 @@ void AppUi::runSearch(bool keepPosition) {
         double order;     // the price now (with any discount), by the active order filter
         double discount;  // the bigger first among equal prices
         const GameTile* tile;
+        std::string foldedName;  // fold once per candidate, not on every sort comparison
     };
     std::vector<Hit> hits;
     const auto& primaryPool = tab_ == Tab::GamePass ? gamePassPool_ : libraryPool_;
     std::vector<const GameTile*> searchTiles;
     searchTiles.reserve(primaryPool.size() + owned_.size() + purchasable_.size() +
                         (isGtaViQuery(words) ? libraryPool_.size() : 0));
+    std::unordered_set<std::string> seenProducts;
+    std::unordered_set<std::string> seenTitles;
+    seenProducts.reserve(searchTiles.capacity());
+    seenTitles.reserve(searchTiles.capacity());
+    auto rememberIds = [&](const GameTile& t) {
+        seenProducts.insert(t.productId);
+        if (!t.titleId.empty()) seenTitles.insert(t.titleId);
+    };
     for (const auto& t : primaryPool) searchTiles.push_back(&t);
+    for (const auto& t : primaryPool) rememberIds(t);
     if (tab_ == Tab::Library) {
         for (const auto* list : {&owned_, &purchasable_}) {
             for (const auto& t : *list) {
-                const bool duplicate = std::any_of(searchTiles.begin(), searchTiles.end(), [&](const GameTile* existing) {
-                    return (!t.productId.empty() && existing->productId == t.productId) ||
-                           (!t.titleId.empty() && existing->titleId == t.titleId);
-                });
-                if (!duplicate) searchTiles.push_back(&t);
+                const bool duplicate = (!t.productId.empty() && seenProducts.count(t.productId)) ||
+                                       (!t.titleId.empty() && seenTitles.count(t.titleId));
+                if (!duplicate) {
+                    searchTiles.push_back(&t);
+                    rememberIds(t);
+                }
             }
         }
     }
@@ -149,11 +162,12 @@ void AppUi::runSearch(bool keepPosition) {
     if (tab_ == Tab::GamePass && isGtaViQuery(words)) {
         for (const auto& t : libraryPool_) {
             if (!isGtaViTitle(fold(t.name))) continue;
-            const bool duplicate = std::any_of(searchTiles.begin(), searchTiles.end(), [&](const GameTile* existing) {
-                return existing->productId == t.productId ||
-                       (!existing->titleId.empty() && existing->titleId == t.titleId);
-            });
-            if (!duplicate) searchTiles.push_back(&t);
+            const bool duplicate = seenProducts.count(t.productId) ||
+                                   (!t.titleId.empty() && seenTitles.count(t.titleId));
+            if (!duplicate) {
+                searchTiles.push_back(&t);
+                rememberIds(t);
+            }
         }
     }
     for (const GameTile* tile : searchTiles) {
@@ -207,20 +221,32 @@ void AppUi::runSearch(bool keepPosition) {
         std::string name = fold(t.name);
         int score = 0;
         if (!words.empty()) {
-            bool all = true;
-            for (const auto& w : words)
-                if (!matchSearchWord(name, w)) all = false;
-            if (!all && withoutSpaces(name).find(compact) == std::string::npos) continue;
-            // Starts with the query or acronym, then a word starting with it, then the rest.
-            if (matchSearchWord(name, words[0])) {
-                score = name.rfind(words[0], 0) == 0 ? 0 : name.find(" " + words[0]) != std::string::npos ? 1 : 2;
-                if (words[0] == "cod" && name.find("call of duty") != std::string::npos) score = 0;
-                else if ((words[0] == "cod4" || words[0] == "mw4" || words[0] == "codmw4" ||
-                          words[0] == "mwiv" || words[0] == "codmwiv") &&
-                         (name.find("modern warfare 4") != std::string::npos || name.find("call of duty 4") != std::string::npos)) score = 0;
-                else if (words[0] == "codmw" && name.find("modern warfare") != std::string::npos) score = 0;
+            bool allName = true;
+            for (const auto& w : words) allName = allName && matchSearchWord(name, w);
+            const bool compactNameMatch = !allName && withoutSpaces(name).find(compact) != std::string::npos;
+            if (!allName && !compactNameMatch) {
+                std::string metadata = fold(t.publisher);
+                for (const auto& category : t.categories) {
+                    if (!metadata.empty()) metadata.push_back(' ');
+                    metadata += fold(category);
+                }
+                const bool allSearchable = std::all_of(words.begin(), words.end(), [&](const std::string& w) {
+                    return matchSearchWord(name, w) || (!metadata.empty() && metadata.find(w) != std::string::npos);
+                });
+                if (!allSearchable) continue;
+                score = 4;  // title matches rank above publisher/genre matches
             } else {
-                score = 2;
+                // Starts with the query or acronym, then a word starting with it, then the rest.
+                if (matchSearchWord(name, words[0])) {
+                    score = name.rfind(words[0], 0) == 0 ? 0 : name.find(" " + words[0]) != std::string::npos ? 1 : 2;
+                    if (words[0] == "cod" && name.find("call of duty") != std::string::npos) score = 0;
+                    else if ((words[0] == "cod4" || words[0] == "mw4" || words[0] == "codmw4" ||
+                              words[0] == "mwiv" || words[0] == "codmwiv") &&
+                             (name.find("modern warfare 4") != std::string::npos || name.find("call of duty 4") != std::string::npos)) score = 0;
+                    else if (words[0] == "codmw" && name.find("modern warfare") != std::string::npos) score = 0;
+                } else {
+                    score = 2;
+                }
             }
             const bool gtaViAliasQuery = isGtaViSearchAlias(words[0]) ||
                                          (words[0] == "gta" && words.size() > 1 &&
@@ -234,14 +260,14 @@ void AppUi::runSearch(bool keepPosition) {
         double order = 0, discount = 0;
         if (filterCheapest_) order = priced ? price->second.list : 1e12;
         if (filterCheapest_ && priced && price->second.msrp > 0) discount = 1.0 - price->second.list / price->second.msrp;
-        hits.push_back({score, order, discount, &t});
+        hits.push_back({score, order, discount, &t, std::move(name)});
     }
     bool byOrder = tab_ == Tab::Library && filterCheapest_;
     std::stable_sort(hits.begin(), hits.end(), [&](const Hit& a, const Hit& b) {
         if (byOrder && a.order != b.order) return a.order < b.order;
         if (byOrder && a.discount != b.discount) return a.discount > b.discount;
         if (a.score != b.score) return a.score < b.score;
-        return fold(a.tile->name) < fold(b.tile->name);
+        return a.foldedName < b.foldedName;
     });
     size_t max = words.empty() ? kMaxFilterResults : kMaxResults;
     for (size_t i = 0; i < hits.size() && i < max; ++i) results_.push_back(*hits[i].tile);

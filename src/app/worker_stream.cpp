@@ -634,10 +634,13 @@ static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gs
             gssv.isHome() ? (game.titleId.substr(0, 4) + "...").c_str() : game.titleId.c_str());
     g_ui->showLaunching(game, regionName.empty() ? ui::tr(ui::Str::Connecting)
                                                  : ui::trf(ui::Str::TryingRegion, ui::prettyRegion(regionName)));
+    const uint64_t launchStartedAt = platform::nowMs();
     std::string err;
     // A login about to expire is renewed first (its region kept); if that
     // fails the start is tried all the same.
+    const uint64_t signInCheckStartedAt = platform::nowMs();
     if (!keepSignedIn(am, gssv, err)) XC_LOGW("sign-in renewal: %s", err.c_str());
+    const uint64_t signInCheckMs = platform::nowMs() - signInCheckStartedAt;
     std::string launchTitleId = game.titleId;
     if (!gssv.isHome() && !game.productId.empty() && launchTitleId == game.productId)
         launchTitleId.clear();  // A Store ProductId is not a cloud launch ID.
@@ -645,6 +648,7 @@ static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gs
         XC_LOGW("ignoring seeded GTA VI launch label; resolving only from Xbox cloud/catalog data");
         launchTitleId.clear();
     }
+    const uint64_t titleLookupStartedAt = platform::nowMs();
     if (!gssv.isHome() && (launchTitleId.empty() || launchTitleId == "None") && !game.productId.empty()) {
         std::vector<xcloud::Title> titles;
         std::string lookupErr;
@@ -677,13 +681,18 @@ static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gs
         }
         if (isUnverifiedGtaViLaunchId(game.productId, launchTitleId)) launchTitleId.clear();
         if (launchTitleId.empty() || launchTitleId == "None") {
+            const uint64_t titleLookupMs = platform::nowMs() - titleLookupStartedAt;
             const std::string reason = "Xbox Cloud and the Xbox catalog did not return a verified launch ID for " + game.name +
                 ". Refresh the game library and try again; if it still fails, send the app log to PBOX Technical Support.";
+            XC_LOGW("launch timing before verified launch-ID refusal: sign-in-check=%llu ms title-lookup=%llu ms total=%llu ms",
+                    static_cast<unsigned long long>(signInCheckMs), static_cast<unsigned long long>(titleLookupMs),
+                    static_cast<unsigned long long>(platform::nowMs() - launchStartedAt));
             XC_LOGW("%s; the authenticated cloud title list contained %zu entries; refusing to start with an empty or seeded titleId",
                     reason.c_str(), titles.size());
             return "ERROR: " + ui::trf(ui::Str::StreamFailed, reason);
         }
     }
+    const uint64_t titleLookupMs = platform::nowMs() - titleLookupStartedAt;
     err.clear();
     std::string streamLocale = ui::gameLocale();
     {
@@ -773,15 +782,25 @@ static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gs
     crash::setStage(gssv.isHome() ? "starting own Xbox" : ("starting " + launchTitleId).c_str());
     if (std::string res = platform::diagnostics(); !res.empty()) XC_LOGI("resources before the stream: %s", res.c_str());
     int status = 0;
+    const uint64_t sessionRequestStartedAt = platform::nowMs();
     bool started = gssv.startSession(launchTitleId, streamLocale, err, &status);
+    uint64_t sessionRequestMs = platform::nowMs() - sessionRequestStartedAt;
     if (!started && status == 401 && !g_cancel) {
         // The token refused before its time: renewed once, asked again.
         XC_LOGW("%s; renewing the sign-in and asking again", err.c_str());
         std::string renewErr;
-        if (keepSignedIn(am, gssv, renewErr, true)) started = gssv.startSession(launchTitleId, streamLocale, err, &status);
+        if (keepSignedIn(am, gssv, renewErr, true)) {
+            const uint64_t retryStartedAt = platform::nowMs();
+            started = gssv.startSession(launchTitleId, streamLocale, err, &status);
+            sessionRequestMs += platform::nowMs() - retryStartedAt;
+        }
         else XC_LOGW("sign-in renewal: %s", renewErr.c_str());
     }
     if (!started) {
+        XC_LOGW("launch timing before refusal: sign-in-check=%llu ms title-lookup=%llu ms session-request=%llu ms total=%llu ms HTTP=%d",
+                static_cast<unsigned long long>(signInCheckMs), static_cast<unsigned long long>(titleLookupMs),
+                static_cast<unsigned long long>(sessionRequestMs),
+                static_cast<unsigned long long>(platform::nowMs() - launchStartedAt), status);
         if (err.find("0x87DD043A") != std::string::npos || err.find("MonthlyLimitExceeded") != std::string::npos) {
             return std::string(ui::tr(ui::Str::MonthlyLimitExceeded));
         }
@@ -796,6 +815,9 @@ static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gs
     bool connected = false;
     bool wasInQueue = false;
     std::string result = "timed out waiting for the session";
+    uint64_t readyAt = 0;
+    uint64_t connectMs = 0;
+    bool reachedProvisioned = false;
     // A console that is off for good (not asleep) never comes out of
     // Provisioning: give up after a minute (the cloud's queue may take long).
     const uint64_t provisioningSince = platform::nowMs();
@@ -805,6 +827,7 @@ static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gs
     int queueSeconds = -1;
     uint64_t queueAskedAt = 0;
     uint64_t queueStartedAt = 0;
+    const uint64_t pollingStartedAt = platform::nowMs();
     for (int i = 0; i < 900 && !g_cancel; ++i) {
         if (gssv.isHome() && platform::nowMs() - provisioningSince > 60000) {
             result = "ConsoleDidNotWake: no answer in 60 s";
@@ -858,13 +881,22 @@ static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gs
         }
         if (st.state == xcloud::SessionState::ReadyToConnect && !connected) {
             std::string transfer;
+            readyAt = platform::nowMs();
+            const uint64_t connectStartedAt = platform::nowMs();
             if (!am.consoleTransferToken(transfer, err) || !gssv.connect(transfer, err)) {
+                connectMs = platform::nowMs() - connectStartedAt;
+                XC_LOGW("launch timing before connect failure: sign-in-check=%llu ms title-lookup=%llu ms session-request=%llu ms connect=%llu ms total=%llu ms",
+                        static_cast<unsigned long long>(signInCheckMs), static_cast<unsigned long long>(titleLookupMs),
+                        static_cast<unsigned long long>(sessionRequestMs), static_cast<unsigned long long>(connectMs),
+                        static_cast<unsigned long long>(platform::nowMs() - launchStartedAt));
                 result = err;
                 break;
             }
+            connectMs = platform::nowMs() - connectStartedAt;
             connected = true;
         }
         if (st.state == xcloud::SessionState::Provisioned) {
+            reachedProvisioned = true;
             bool alertOn = false;
             {
                 std::lock_guard<std::mutex> lock(g_settingsMutex);
@@ -874,6 +906,13 @@ static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gs
                 XC_LOGI("session: queue completed and provisioned; triggering queue-ready chime and rumble on DualSense");
                 playQueueReadyAlert(true);
             }
+            const uint64_t provisionedAt = platform::nowMs();
+            XC_LOGI("launch timing to provisioned: sign-in-check=%llu ms title-lookup=%llu ms session-request=%llu ms ready-wait=%llu ms connect=%llu ms total=%llu ms",
+                    static_cast<unsigned long long>(signInCheckMs), static_cast<unsigned long long>(titleLookupMs),
+                    static_cast<unsigned long long>(sessionRequestMs),
+                    static_cast<unsigned long long>(readyAt ? readyAt - pollingStartedAt : 0),
+                    static_cast<unsigned long long>(connectMs),
+                    static_cast<unsigned long long>(provisionedAt - launchStartedAt));
             g_ui->setLaunchStatus(ui::tr(ui::Str::StartingStream));
             result = stream(gssv, am.cloudTimeQuery());
             failed = result.rfind("ERROR", 0) == 0;
@@ -884,6 +923,13 @@ static std::string playUsingClient(auth::AuthManager& am, xcloud::GssvClient& gs
     if (g_cancel && failed) {
         result = "cancelled";
         failed = false;
+    } else if (!reachedProvisioned) {
+        XC_LOGW("launch timing before session termination: sign-in-check=%llu ms title-lookup=%llu ms session-request=%llu ms session-poll=%llu ms connect=%llu ms total=%llu ms",
+                static_cast<unsigned long long>(signInCheckMs), static_cast<unsigned long long>(titleLookupMs),
+                static_cast<unsigned long long>(sessionRequestMs),
+                static_cast<unsigned long long>(platform::nowMs() - pollingStartedAt),
+                static_cast<unsigned long long>(connectMs),
+                static_cast<unsigned long long>(platform::nowMs() - launchStartedAt));
     }
     gssv.stopSession();
     return result;

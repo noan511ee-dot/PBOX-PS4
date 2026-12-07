@@ -6222,6 +6222,50 @@ static void testRocketLeagueAlwaysSearchable() {
     CHECK(results.size() == 1 && results[0].first == "Rocket League");
 }
 
+static void testSearchByPublisherAndGenre() {
+    ui::GameTile minecraft;
+    minecraft.productId = "MINECRAFT";
+    minecraft.titleId = "MINECRAFT_TITLE";
+    minecraft.name = "Minecraft Dungeons";
+    minecraft.publisher = "Mojang Studios";
+    minecraft.categories = {"Action RPG", "Adventure"};
+    minecraft.playable = true;
+
+    ui::GameTile metadataOnly;
+    metadataOnly.productId = "METADATA_ONLY";
+    metadataOnly.titleId = "METADATA_ONLY_TITLE";
+    metadataOnly.name = "Otherworld Quest";
+    metadataOnly.publisher = "Minecraft Publishing";
+    metadataOnly.categories = {"Adventure"};
+    metadataOnly.playable = true;
+
+    ui::GameTile racing;
+    racing.productId = "RACING_GAME";
+    racing.titleId = "RACING_TITLE";
+    racing.name = "Forza Horizon 5";
+    racing.publisher = "Xbox Game Studios";
+    racing.categories = {"Racing", "Open World"};
+    racing.playable = true;
+
+    auto search = [&](const std::string& query) {
+        ui::Fonts fonts{};
+        ui::ImageCache images([] {});
+        ui::AppUi app(fonts, images);
+        app.setSearchPools({minecraft, metadataOnly, racing}, {});
+        app.showFilteredSearch(ui::Tab::GamePass, false, 0, "", 0, -1);
+        app.typeText(query);
+        return app.searchResults(10);
+    };
+
+    auto byPublisher = search("mojang");
+    CHECK(byPublisher.size() == 1 && byPublisher[0].first == "Minecraft Dungeons");
+    auto byGenre = search("racing");
+    CHECK(byGenre.size() == 1 && byGenre[0].first == "Forza Horizon 5");
+    auto titleBeforeMetadata = search("minecraft");
+    CHECK(titleBeforeMetadata.size() == 2);
+    CHECK(titleBeforeMetadata.size() < 2 || titleBeforeMetadata[0].first == "Minecraft Dungeons");
+}
+
 static void testGtaViSearchAliases() {
     ui::GameTile gtaV, gtaVi;
     gtaV.productId = "GTA_V";
@@ -10643,6 +10687,7 @@ int main() {
     testPlayerSwitchAndUnresolvedTiles();
     testWebReportAndGamepadLayout();
     testRocketLeagueAlwaysSearchable();
+    testSearchByPublisherAndGenre();
     testGtaViSearchAliases();
     testGtaViKnownGameVisibleWhenOwned();
     testGtaViTitleOnlyEntitlement();

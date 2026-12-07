@@ -11,6 +11,7 @@ on:
       - cmake/**
       - deps/**
       - extern/**
+      - assets/**
       - ps5/**
       - src/**
       - tools/build-ffmpeg.sh
@@ -194,6 +195,10 @@ jobs:
               assert 'PPSA99810/sce_sys/param.json' in names
               assert 'PPSA99810/sce_sys/icon0.png' in names
               assert 'PPSA99810/sce_module/libc.prx' in names
+              assert 'PPSA99810/assets/intro/intro.h264' in names
+              assert 'PPSA99810/assets/intro/intro.pcm' in names
+              assert z.read('PPSA99810/assets/intro/intro.h264') == open('assets/intro/intro.h264', 'rb').read()
+              assert z.read('PPSA99810/assets/intro/intro.pcm') == open('assets/intro/intro.pcm', 'rb').read()
               assert z.read('PPSA99810/sce_sys/icon0.png') == open('ps4/sce_sys/icon0.png', 'rb').read()
               assert not any('PSBox_Trophies' in n or 'payload_patch_test' in n for n in names)
               assert not any(n.lower().endswith('.elf') and n != 'PPSA99810/eboot.bin' for n in names)
