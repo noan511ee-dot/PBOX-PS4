@@ -58,7 +58,7 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
         }
     }
 
-    // 1. Keep Game Pass membership separate from the full Cloud gallery.
+    // 1. Keep Game Pass membership separate from the official Buy & Stream feed.
     xcloud::ProductList allSigl, cloudAllSigl;
     std::string siglErr;
     if (xcloud::fetchList(xcloud::sigl::kAllGames, market_, language_, allSigl, siglErr)) {
@@ -72,7 +72,7 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
     } else {
         XC_LOGW("%s", siglErr.c_str());
     }
-    if (xcloud::fetchList(xcloud::sigl::kCloudAllGames, market_, language_, cloudAllSigl, siglErr)) {
+    if (xcloud::fetchList(xcloud::sigl::kAllStreamableGames, market_, language_, cloudAllSigl, siglErr)) {
         allGames_ = cloudAllSigl.productIds;
         for (const auto& pid : cloudAllSigl.productIds) {
             if (!pid.empty() && !products_.count(pid)) {
@@ -197,11 +197,8 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
         newCount = actuallyAdded.size();
     }
 
-    allGames_.erase(std::remove_if(allGames_.begin(), allGames_.end(),
-                                   [&](const std::string& id) {
-                                       return isPcOnly(id);
-                                   }),
-                    allGames_.end());
+    // Preserve exact official feed membership; product hydration is supplemental.
+
     for (auto it = gamePass_.begin(); it != gamePass_.end(); ) {
         if (isPcOnly(*it)) it = gamePass_.erase(it);
         else ++it;
@@ -254,7 +251,7 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
 
     for (auto& row : layout_) {
         if (row.isGrid) {
-            row.siglId = xcloud::sigl::kCloudAllGames;
+            row.siglId = xcloud::sigl::kAllStreamableGames;
             row.items.clear();
             for (const auto& pid : allGames_) {
                 std::string tid = cloudTitleOf_.count(pid) ? cloudTitleOf_[pid] : "";
@@ -318,7 +315,7 @@ bool Library::load(xcloud::GssvClient& gssv, const std::string& language, const 
         XC_LOGW("%s", e.c_str());
         lastErr = e;
     }
-    if (xcloud::fetchList(xcloud::sigl::kCloudAllGames, market_, language_, cloudAll, e)) {
+    if (xcloud::fetchList(xcloud::sigl::kAllStreamableGames, market_, language_, cloudAll, e)) {
         allGames_ = cloudAll.productIds;
     } else {
         XC_LOGW("%s", e.c_str());
@@ -383,11 +380,11 @@ bool Library::load(xcloud::GssvClient& gssv, const std::string& language, const 
                               {xcloud::sigl::kMostPopular, 40},
                               {xcloud::sigl::kFreeToPlay, 40},
                               {xcloud::sigl::kLeavingSoon, 40},
-                              {xcloud::sigl::kCloudAllGames, 0}};
+                              {xcloud::sigl::kAllStreamableGames, 0}};
     uint8_t myPlan = xcloud::planTier(subscription_);
     for (const auto& spec : lists) {
         xcloud::ProductList list;
-        bool isAllGames = std::string_view(spec.sigl) == xcloud::sigl::kCloudAllGames;
+        bool isAllGames = std::string_view(spec.sigl) == xcloud::sigl::kAllStreamableGames;
         if (isAllGames && !allGames_.empty()) {
             list.title = cloudAll.title.empty() ? "All games" : cloudAll.title;
             list.productIds = allGames_;
@@ -449,11 +446,11 @@ bool Library::load(xcloud::GssvClient& gssv, const std::string& language, const 
                 XC_LOGI("library: %s: %zu of %zu not in Game Pass/plan, left out", list.title.c_str(),
                         before - list.productIds.size(), before);
         }
-        list.productIds.erase(std::remove_if(list.productIds.begin(), list.productIds.end(),
-                                             [&](const std::string& id) {
-                                                 return isPcOnly(id);
-                                             }),
-                              list.productIds.end());
+        if (!isAllGames) {
+            list.productIds.erase(std::remove_if(list.productIds.begin(), list.productIds.end(),
+                                                 [&](const std::string& id) { return isPcOnly(id); }),
+                                  list.productIds.end());
+        }
         if (spec.limit > 0 && list.productIds.size() > spec.limit) list.productIds.resize(spec.limit);
         if (freeToPlay) {
             ensureRocketLeagueListed(list.productIds, spec.limit);
@@ -461,11 +458,14 @@ bool Library::load(xcloud::GssvClient& gssv, const std::string& language, const 
             XC_LOGI("library: %s: %zu games", list.title.c_str(), list.productIds.size());
         }
         std::vector<std::string> missing;
+        constexpr size_t kInitialCatalogDetails = 120;
         for (const auto& id : list.productIds) {
             auto it = products_.find(id);
             if (it == products_.end() || it->second.tileUrl.empty() || otherLanguage_.count(id))
                 missing.push_back(id);
         }
+        if (isAllGames && missing.size() > kInitialCatalogDetails)
+            missing.resize(kInitialCatalogDetails);
         if (!missing.empty() && !xcloud::fetchProducts(missing, market_, language_, products_, e, false)) {
             XC_LOGW("%s", e.c_str());
             lastErr = e;
@@ -786,7 +786,9 @@ void Library::loadCatalogNames(const Changed& changed, const std::atomic<bool>* 
     for (const auto& id : allGames_) want(id);
     progress_ = {true, 0, missing.size()};
     changed();
-    constexpr size_t kBatch = 100;
+    // fetchProducts sends low-hydration requests in batches of 60; matching
+    // that size avoids splitting a 100-product round into two HTTP requests.
+    constexpr size_t kBatch = 60;
     for (size_t i = 0; i < missing.size(); i += kBatch) {
         if (stop && *stop) break;
         std::vector<std::string> batch(missing.begin() + static_cast<long>(i),
@@ -826,11 +828,8 @@ void Library::loadCatalogNames(const Changed& changed, const std::atomic<bool>* 
     }
     progress_ = {};
     changed();
-    allGames_.erase(std::remove_if(allGames_.begin(), allGames_.end(),
-                                   [&](const std::string& id) {
-                                       return isPcOnly(id);
-                                   }),
-                    allGames_.end());
+    // Preserve exact official feed membership; product hydration is supplemental.
+
     for (auto it = gamePass_.begin(); it != gamePass_.end(); ) {
         if (isPcOnly(*it)) it = gamePass_.erase(it);
         else ++it;

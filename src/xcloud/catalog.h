@@ -71,9 +71,11 @@ constexpr const char* kMostPopular = "6a589fa0-d493-472b-8e20-3813699d7056";
 constexpr const char* kLeavingSoon = "31ff2361-2772-4622-849b-f4f1abb4ad1b";
 // Legacy v2 All Games is the Game Pass membership feed used for plan gating.
 constexpr const char* kAllGames = "af206485-e87d-4624-9007-cb7f6d0cc42e";
-// Current xbox.com/play gallery feeds require the Cloud:XGPUWEB v3 context.
+// Xbox.com/play Cloud:XGPUWEB v3 gallery feeds. Stream Your Own is the
+// official buy-and-stream catalog; Cloud All Games is a separate catalog.
 constexpr const char* kCloudAllGames = "1bf84c2b-0643-4591-893f-d9edb703f692";
 constexpr const char* kStreamYourOwn = "e78d9a61-5ef4-43af-b400-edba1250b18e";
+constexpr const char* kAllStreamableGames = kStreamYourOwn;
 // "Stream free-to-play games": no Game Pass needed, but each must be on the
 // account (a free "Get" in the store) before it starts.
 constexpr const char* kFreeToPlay = "d8f4afcd-882a-49e3-86b3-f61fa0172b75";
@@ -83,6 +85,10 @@ struct ProductList {
     std::string title;  // localized row title
     std::vector<std::string> productIds;
 };
+
+// Parses a SIGL response without truncating it; duplicate IDs are removed
+// while the feed's order is preserved.
+bool parseProductListJson(const std::string& body, ProductList& out, std::string& err);
 
 // A genre as the app shows it: the store's long name for multiplayer online
 // battle arenas, in any of the app's languages, becomes "MOBA" (the name

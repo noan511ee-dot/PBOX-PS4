@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstring>
 #include <ctime>
+#include <set>
 
 #include "net/http.h"
 #include "util/json.h"
@@ -56,6 +57,38 @@ bool planIncludes(uint8_t plan, uint8_t gamePlan, bool freeInStore) {
     return gamePlan <= plan;
 }
 
+bool parseProductListJson(const std::string& body, ProductList& out, std::string& err) {
+    auto j = json::parse(body);
+    if (!j || (!j->isArray() && !(j->isObject() && j->has("productIds")))) {
+        err = "invalid product list JSON";
+        return false;
+    }
+
+    ProductList parsed;
+    std::set<std::string> seen;
+    auto add = [&](std::string id) {
+        if (!id.empty() && seen.insert(id).second) parsed.productIds.push_back(std::move(id));
+    };
+    if (j->isArray()) {
+        for (const auto& item : j->items()) {
+            if (item.has("siglId")) {
+                parsed.title = item["title"].str();
+            } else if (item.isObject()) {
+                add(item["id"].str());
+            }
+        }
+    } else {
+        parsed.title = (*j)["title"].str();
+        for (const auto& item : (*j)["productIds"].items()) {
+            add(item.isString() ? item.str() : item["id"].str());
+        }
+    }
+
+    out = std::move(parsed);
+    err.clear();
+    return true;
+}
+
 bool fetchList(const std::string& siglId, const std::string& market, const std::string& language, ProductList& out,
                std::string& err) {
     net::Request req;
@@ -70,28 +103,13 @@ bool fetchList(const std::string& siglId, const std::string& market, const std::
                    {"calling-app-version", "0.1"}};
     auto r = net::perform(req);
     logServiceJson(cloudV3 ? "Display Catalog sigls/v3" : "Display Catalog sigls/v2", r.status, r.body);
-    auto j = json::parse(r.body);
-    if (!r.ok() || !j || (!j->isArray() && !(j->isObject() && j->has("productIds")))) {
+    if (!r.ok()) {
         err = "catalog list " + siglId + ": " + describe(r);
         return false;
     }
-    out = {};
-    if (j->isArray()) {
-        // Element 0 describes the list; the rest are {"id": "<product id>"}.
-        for (size_t i = 0; i < j->size(); ++i) {
-            const auto& item = (*j)[i];
-            if (item.has("siglId")) {
-                out.title = item["title"].str();
-            } else if (auto id = item["id"].str(); !id.empty()) {
-                out.productIds.push_back(id);
-            }
-        }
-    } else {
-        out.title = (*j)["title"].str();
-        for (const auto& item : (*j)["productIds"].items()) {
-            std::string id = item.isString() ? item.str() : item["id"].str();
-            if (!id.empty()) out.productIds.push_back(id);
-        }
+    if (!parseProductListJson(r.body, out, err)) {
+        err = "catalog list " + siglId + ": " + err;
+        return false;
     }
     return true;
 }

@@ -158,7 +158,7 @@ private:
     std::string market_, language_;
     std::vector<RowIds> layout_;
     std::map<std::string, xcloud::Product> products_;
-    std::vector<std::string> allGames_;  // the full Cloud gallery, in its order
+    std::vector<std::string> allGames_;  // official Stream Your Own feed, in Xbox order
     std::set<std::string> gamePass_;     // legacy v2 membership feed, for plan gating
     std::vector<std::string> popular_;   // "Most popular on cloud", all of it (Game Pass or not)
     std::vector<std::string> recent_;    // recently played product ids, newest first

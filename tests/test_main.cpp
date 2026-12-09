@@ -175,6 +175,32 @@ static void testJson() {
     CHECK(a.size() == 1 && b.size() == 2);
 }
 
+static void testCatalogListParsing() {
+    xcloud::ProductList list;
+    std::string err;
+    const std::string arrayJson = R"([{"siglId":"feed-id","title":"Stream your own game"},{"id":"GAME_A"},{"id":"GAME_B"},{"id":"GAME_A"},{"id":""}])";
+    CHECK(xcloud::parseProductListJson(arrayJson, list, err));
+    CHECK(err.empty());
+    CHECK(list.title == "Stream your own game");
+    CHECK(list.productIds.size() == 2);
+    CHECK(list.productIds[0] == "GAME_A" && list.productIds[1] == "GAME_B");
+
+    CHECK(xcloud::parseProductListJson(R"({"title":"Object list","productIds":["A",{"id":"B"},"A"]})", list, err));
+    CHECK(list.title == "Object list");
+    CHECK(list.productIds.size() == 2 && list.productIds[0] == "A" && list.productIds[1] == "B");
+
+    std::string large = R"([{"siglId":"large-feed","title":"All games"},)";
+    for (size_t i = 0; i < 4200; ++i) {
+        if (i) large += ',';
+        large += "{\"id\":\"GAME_" + std::to_string(i) + "\"}";
+    }
+    large += ']';
+    CHECK(xcloud::parseProductListJson(large, list, err));
+    CHECK(list.productIds.size() == 4200);
+    CHECK(list.productIds.front() == "GAME_0" && list.productIds.back() == "GAME_4199");
+    CHECK(!xcloud::parseProductListJson("{not-json", list, err));
+}
+
 static void testCloudLaunchTitleResolution() {
     CHECK(xcloud::titleIdText(json::Value(558797228)) == app::kRocketLeagueXboxTitleId);
     CHECK(xcloud::titleIdText(json::Value("558797228")) == app::kRocketLeagueXboxTitleId);
@@ -1955,7 +1981,7 @@ static void testLibraryRowsOnce() {
         const auto warzone = std::find_if(libraryPool.begin(), libraryPool.end(), [](const ui::GameTile& tile) {
             return tile.productId == "9NNFG8BQRCXL";
         });
-        CHECK(warzone != libraryPool.end() && warzone->freeInStore && !warzone->gamePassCatalogMember);
+        CHECK(warzone == libraryPool.end());  // Not in this fixture's Stream Your Own feed.
         lib.saveCache();
         CHECK(layoutSize() == fresh);
     }
@@ -6724,7 +6750,7 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         const auto warzone = std::find_if(libraryPool.begin(), libraryPool.end(), [](const ui::GameTile& tile) {
             return tile.productId == "9NNFG8BQRCXL";
         });
-        CHECK(warzone != libraryPool.end() && warzone->freeInStore && !warzone->gamePassCatalogMember);
+        CHECK(warzone == libraryPool.end());  // Not in this fixture's Stream Your Own feed.
         bool foundWarzoneFreeShelf = false;
         for (const auto& row : lib.rows()) {
             if (row.title != std::string("List ") + xcloud::sigl::kFreeToPlay) continue;
@@ -6749,14 +6775,15 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         CHECK(!mw4Tile.tileUrl.empty());
         CHECK(!mw4Tile.heroUrl.empty());
 
-        // Check All Games row has MW4
-        bool mw4InRows = false;
+        // Static fallback products must not leak into the official grid.
+        bool mw4InGrid = false;
         for (const auto& row : lib.rows()) {
+            if (!row.isGrid) continue;
             for (const auto& t : row.tiles) {
-                if (t.productId == "9NCPSQQD1Z66") mw4InRows = true;
+                if (t.productId == "9NCPSQQD1Z66") mw4InGrid = true;
             }
         }
-        CHECK(mw4InRows);
+        CHECK(!mw4InGrid);
 
         // Save cache for offline test
         lib.saveCache();
@@ -6795,12 +6822,11 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         CHECK(!res.empty());
         if (!res.empty()) CHECK(res[0].first == "Call of Duty®: Modern Warfare® 4");
 
-        // Search "Warzone"
+        // Search "Warzone": omitted from this fixture's Stream Your Own feed.
         app.showFilteredSearch(ui::Tab::Library, false, 0, "", 0, -1);
         app.typeText("Warzone");
         res = app.searchResults(10);
-        CHECK(!res.empty());
-        if (!res.empty()) CHECK(res[0].first == "Call of Duty®: Warzone™");
+        CHECK(res.empty());
         CHECK(std::none_of(gamePassPool.begin(), gamePassPool.end(), [](const ui::GameTile& tile) {
             return tile.name == "Call of Duty®: Warzone™";
         }));
@@ -6812,14 +6838,15 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         lib.setCachePath(cacheFile);
         CHECK(lib.load(gssv, "en-US", [] {}, err));
 
-        // Modern Warfare 4 is present in rows
-        bool foundInShelf = false;
+        // Modern Warfare 4 is not injected into the official grid.
+        bool foundInGrid = false;
         for (const auto& row : lib.rows()) {
+            if (!row.isGrid) continue;
             for (const auto& t : row.tiles) {
-                if (t.productId == "9NCPSQQD1Z66") foundInShelf = true;
+                if (t.productId == "9NCPSQQD1Z66") foundInGrid = true;
             }
         }
-        CHECK(foundInShelf);
+        CHECK(!foundInGrid);
 
         // Simulate loadOwned with Game Pass entitlement
         net::setTestTransport([](const net::Request& req) {
@@ -6893,13 +6920,14 @@ static void testCallOfDutyModernWarfare4CatalogAndRefresh() {
         app::Library libRefresh;
         libRefresh.setCachePath(cacheFile);
         CHECK(libRefresh.load(gssv, "en-US", [] {}, err, true));
-        bool foundMw4 = false;
+        bool foundMw4InGrid = false;
         for (const auto& row : libRefresh.rows()) {
+            if (!row.isGrid) continue;
             for (const auto& t : row.tiles) {
-                if (t.productId == "9NCPSQQD1Z66") foundMw4 = true;
+                if (t.productId == "9NCPSQQD1Z66") foundMw4InGrid = true;
             }
         }
-        CHECK(foundMw4);
+        CHECK(!foundMw4InGrid);
     }
 
     // 7. Test loadOwned populates all owned and streamable titles, not just COD and Fortnite
@@ -7384,8 +7412,10 @@ static void testBloco3Corrections() {
         siglFeeds[xcloud::sigl::kFreeToPlay] = R"([{"siglId":"f2p","title":"Free to Play"},{"id":"F2P_CLOUD_1"}])";
         siglFeeds[xcloud::sigl::kLeavingSoon] = R"([{"siglId":"leaving","title":"Leaving Soon"},{"id":"GP_LEAVING_1"}])";
         siglFeeds[xcloud::sigl::kAllGames] = R"([{"siglId":"all","title":"All Games"},{"id":"GP_RECENT_1"},{"id":"GP_POP_1"},{"id":"GP_LEAVING_1"}])";
+        siglFeeds[xcloud::sigl::kStreamYourOwn] =
+            R"([{"siglId":"stream-own","title":"Stream Your Own"},{"id":"GP_RECENT_1"},{"id":"GP_POP_1"},{"id":"GP_LEAVING_1"}])";
         siglFeeds[xcloud::sigl::kCloudAllGames] =
-            R"([{"siglId":"cloud-all","title":"All Games"},{"id":"GP_RECENT_1"},{"id":"GP_POP_1"},{"id":"GP_LEAVING_1"},{"id":"PROD_TESLA"}])";
+            R"([{"siglId":"cloud-all","title":"Cloud All Games"},{"id":"GP_RECENT_1"},{"id":"GP_POP_1"},{"id":"GP_LEAVING_1"},{"id":"PROD_TESLA"}])";
 
         std::string titlesV2Body = R"({"results":[]})";
         std::string lastSiglUrl;
@@ -7506,12 +7536,12 @@ static void testBloco3Corrections() {
         }
         CHECK(teslaOwned);
 
-        // It must appear in the Cloud gallery without contaminating Game Pass shelves.
-        bool teslaInCloudGallery = false;
+        // Owned games outside Stream Your Own must not be injected into the Games grid.
+        bool teslaInOfficialFeed = false;
         for (const auto& row : lib.rows()) {
-            if (row.title == "All Games") {
+            if (row.isGrid) {
                 for (const auto& t : row.tiles) {
-                    if (t.productId == "PROD_TESLA") teslaInCloudGallery = true;
+                    if (t.productId == "PROD_TESLA") teslaInOfficialFeed = true;
                 }
                 continue;
             }
@@ -7520,7 +7550,7 @@ static void testBloco3Corrections() {
                 CHECK(t.titleId != "TESLAVSLOVE");
             }
         }
-        CHECK(teslaInCloudGallery);
+        CHECK(!teslaInOfficialFeed);
 
         xcloud::ProductList cloudV3;
         std::string cloudV3Err;
@@ -10702,6 +10732,7 @@ int main() {
     testPrices();
     testLocalPin();
     testJson();
+    testCatalogListParsing();
     testCloudLaunchTitleResolution();
     testUrl();
     testInputPacket();

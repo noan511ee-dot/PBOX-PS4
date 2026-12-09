@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "App version, for example 1.6.9"
+        description: "App version, for example 2.0.0"
         required: true
-        default: "1.6.9"
+        default: "2.0.0"
   push:
     branches:
-      - "v1.6.9-test"
+      - "v2.0.0-test"
     tags:
       - "v*"
 
@@ -39,7 +39,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF#refs/tags/v}"
           else
-            version="${{ inputs.version || '1.6.9' }}"
+            version="${{ inputs.version || '2.0.0' }}"
           fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo "Invalid version: $version" >&2

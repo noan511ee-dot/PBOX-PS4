@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - v1.6.9-test
+      - v2.0.0-test
     paths:
       - .github/workflows/build-ps5.yml
       - CMakeLists.txt
@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pbox-ps5-v1.6.9-${{ github.ref }}
+  group: pbox-ps5-v2.0.0-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -157,7 +157,7 @@ jobs:
       - name: Build xcloud_app and link eboot.bin
         run: |
           cmake --build build-ps5 --target xcloud_app --parallel 2
-          XC_VERSION=v1.6.9 bash tools/ps5/link.sh build-ps5
+          XC_VERSION=v2.0.0 bash tools/ps5/link.sh build-ps5
           test -s build-ps5/eboot.bin
           if grep -aE 'PSBox_Trophies\.elf|/loadpayload:' build-ps5/eboot.bin; then
             echo 'Forbidden trophy payload loader string in eboot.bin' >&2
@@ -167,7 +167,7 @@ jobs:
       - name: Package and validate clean PPSA99810 ZIP
         run: |
           set -euo pipefail
-          export XC_VERSION=v1.6.9
+          export XC_VERSION=v2.0.0
           export PS5_MESA="$PS5_MESA_FORK"
           bash tools/ps5/package.sh build-ps5 build-ps5/pkg
           app=build-ps5/pkg/PPSA99810
@@ -184,11 +184,11 @@ jobs:
           chmod 0755 "$app/eboot.bin"
           find "$app" -type d -exec chmod 0755 {} +
           mkdir -p dist
-          (cd build-ps5/pkg && zip -qr "$GITHUB_WORKSPACE/dist/PBOX-PS5-v1.6.9.zip" PPSA99810)
-          unzip -t dist/PBOX-PS5-v1.6.9.zip
+          (cd build-ps5/pkg && zip -qr "$GITHUB_WORKSPACE/dist/PBOX-PS5-v2.0.0.zip" PPSA99810)
+          unzip -t dist/PBOX-PS5-v2.0.0.zip
           python3 - <<'PY'
           import json, zipfile
-          path = 'dist/PBOX-PS5-v1.6.9.zip'
+          path = 'dist/PBOX-PS5-v2.0.0.zip'
           with zipfile.ZipFile(path) as z:
               names = z.namelist()
               assert 'PPSA99810/eboot.bin' in names
@@ -205,18 +205,18 @@ jobs:
               assert all(n.startswith('PPSA99810/') for n in names)
               meta = json.loads(z.read('PPSA99810/sce_sys/param.json'))
               assert meta['titleId'] == 'PPSA99810', meta
-              assert meta['contentVersion'] == '01.609.000', meta
+              assert meta['contentVersion'] == '02.000.000', meta
           print(f'Validated {path}: {len(names)} files; no trophy payload.')
           PY
-          sha256sum dist/PBOX-PS5-v1.6.9.zip > dist/PBOX-PS5-v1.6.9.zip.sha256
-          ls -lh dist/PBOX-PS5-v1.6.9.zip*
+          sha256sum dist/PBOX-PS5-v2.0.0.zip > dist/PBOX-PS5-v2.0.0.zip.sha256
+          ls -lh dist/PBOX-PS5-v2.0.0.zip*
 
       - name: Upload PS5 ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PBOX-PS5-v1.6.9
+          name: PBOX-PS5-v2.0.0
           path: |
-            dist/PBOX-PS5-v1.6.9.zip
-            dist/PBOX-PS5-v1.6.9.zip.sha256
+            dist/PBOX-PS5-v2.0.0.zip
+            dist/PBOX-PS5-v2.0.0.zip.sha256
           if-no-files-found: error
           retention-days: 30

@@ -16,7 +16,7 @@
 
 namespace xc::app {
 
-constexpr int kCacheVersion = 3;
+constexpr int kCacheVersion = 4;
 constexpr char kRocketLeagueProductId[] = "C125W9BG2K0V";
 constexpr char kRocketLeagueXboxTitleId[] = "558797228";
 constexpr char kRocketLeagueXboxTitleIdAlias[] = "2140933132";
@@ -204,6 +204,9 @@ inline void seedKnownGames(std::map<std::string, std::string>& cloudTitleOf,
                            std::set<std::string>& gamePass,
                            std::vector<std::string>& allGames,
                            std::map<std::string, xcloud::Product>& products) {
+    // The official Stream Your Own feed owns allGames membership; fallback
+    // metadata may enrich a known product but must not add feed entries.
+    (void)allGames;
     for (const auto& g : kKnownCloudGames) {
         cloudTitleOf[g.productId] = g.cloudTitleId;
         if (g.xboxTitleId && g.xboxTitleId[0]) xboxTitleOf[g.productId] = g.xboxTitleId;
@@ -216,9 +219,6 @@ inline void seedKnownGames(std::map<std::string, std::string>& cloudTitleOf,
             // gallery, not Game Pass membership. Keep the two catalog sets
             // distinct so it cannot be shown as subscription-locked.
             if (!g.isFree) gamePass.insert(g.productId);
-            if (std::find(allGames.begin(), allGames.end(), g.productId) == allGames.end()) {
-                allGames.push_back(g.productId);
-            }
         }
         if (!products.count(g.productId)) {
             xcloud::Product p;

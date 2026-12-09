@@ -13,6 +13,7 @@
 #include <cctype>
 #include <ctime>
 #include <map>
+#include <unordered_set>
 
 namespace xc::app {
 
@@ -468,6 +469,7 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
 }
 
 bool Library::isPcOnly(const std::string& productId) const {
+    if (std::find(allGames_.begin(), allGames_.end(), productId) != allGames_.end()) return false;
     auto it = products_.find(productId);
     if (it != products_.end()) {
         if (xcloud::isPcProduct(it->second)) return true;
@@ -504,7 +506,8 @@ std::vector<ui::GameTile> Library::tiles(const std::vector<Item>& items) const {
             }
         }
         if (isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId))) continue;
-        if (isPcOnly(t.productId) || xcloud::isPcTitle(t.name)) continue;
+        bool officialStreamOwn = std::find(allGames_.begin(), allGames_.end(), t.productId) != allGames_.end();
+        if (!officialStreamOwn && (isPcOnly(t.productId) || xcloud::isPcTitle(t.name))) continue;
         if (!hasStreamingSupport(t)) continue;
         bool isAcq = isGtaViEditionProductId(t.productId)
                          ? (acquiredProducts_.count(t.productId) > 0 || ownedProducts_.count(t.productId) > 0)
@@ -529,6 +532,7 @@ std::vector<ui::GameTile> Library::tiles(const std::vector<Item>& items) const {
 
 std::vector<ui::GameRow> Library::rows() const {
     std::vector<ui::GameRow> rows;
+    const std::unordered_set<std::string> officialStreamOwn(allGames_.begin(), allGames_.end());
     uint8_t myPlan = xcloud::planTier(subscription_);
     for (const auto& r : layout_) {
         ui::GameRow row;
@@ -537,12 +541,13 @@ std::vector<ui::GameRow> Library::rows() const {
         row.isGrid = r.isGrid;
         for (const auto& [pid, tid] : r.items) {
             ui::GameTile t = tile(pid, tid);
+            bool official = r.isGrid && officialStreamOwn.count(t.productId) != 0;
             bool rocketTrialCard = t.productId == kRocketLeagueProductId && t.freeInStore;
-            if (t.productId.empty() || ((t.titleId.empty() || t.titleId == "None") && !rocketTrialCard) || t.name.empty() ||
-                isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId)) ||
-                xcloud::isNonGameAddon(t.titleId, t.name)) continue;
-            if (isPcOnly(t.productId) || xcloud::isPcTitle(t.name)) continue;
-            if (!hasStreamingSupport(t)) continue;
+            if (t.productId.empty() || (!official && (t.titleId.empty() || t.titleId == "None") && !rocketTrialCard) ||
+                t.name.empty() || (!official && (isStoreBigId(t.name) || (t.name == t.productId && isStoreBigId(t.productId)) ||
+                                                  xcloud::isNonGameAddon(t.titleId, t.name)))) continue;
+            if (!official && (isPcOnly(t.productId) || xcloud::isPcTitle(t.name))) continue;
+            if (!official && !hasStreamingSupport(t)) continue;
             // "Jump back in": Game Pass games and the account's own (bought,
             // free-to-play); not one it can't start any more.
             if (r.recent && !gamePass_.empty() && !gamePass_.count(pid) && !t.playable) continue;
@@ -553,7 +558,9 @@ std::vector<ui::GameRow> Library::rows() const {
                 continue;
             row.tiles.push_back(std::move(t));
         }
-        dedupeByTitle(row.tiles);
+        // The official Buy & Stream grid is a product feed: do not collapse
+        // separate eligible product IDs by title or edition.
+        if (!r.isGrid) dedupeByTitle(row.tiles);
         if (!row.tiles.empty()) rows.push_back(std::move(row));
     }
 
@@ -774,16 +781,15 @@ bool Library::loadCache(bool withLayout) {
     }
     if (withLayout) {
         allGames_.clear();
-        if ((*j).has("allGames")) {
-            for (const auto& p : (*j)["allGames"].items()) {
-                if (!p.str().empty()) allGames_.push_back(p.str());
-            }
-        } else {
-            // Older caches used the v2 Game Pass list for both sets.
-            for (const auto& p : (*j)["gamePass"].items()) {
-                if (!p.str().empty()) allGames_.push_back(p.str());
+        if (ver >= kCacheVersion) {
+            if ((*j).has("allGames")) {
+                for (const auto& p : (*j)["allGames"].items()) {
+                    if (!p.str().empty()) allGames_.push_back(p.str());
+                }
             }
         }
+        // Fallback metadata can enrich products from any cache generation;
+        // seedKnownGames does not add IDs to the official feed membership.
         seedKnownGames(cloudTitleOf_, xboxTitleOf_, freeInStore_, gamePass_, allGames_, products_);
     }
     owned_.clear();
@@ -811,9 +817,15 @@ bool Library::loadCache(bool withLayout) {
             r.isGrid = rowObj["isGrid"].asBool(false);
             r.recent = rowObj["recent"].asBool(false);
             r.siglId = rowObj["siglId"].str();
+            if (r.isGrid) {
+                // Old caches contain the separate Cloud All Games feed, not
+                // the Stream Your Own products. Drop that stale grid row.
+                if (ver < kCacheVersion) continue;
+                r.siglId = xcloud::sigl::kAllStreamableGames;
+            }
             if (r.siglId.empty()) {
                 if (r.isGrid) {
-                    r.siglId = xcloud::sigl::kCloudAllGames;
+                    r.siglId = xcloud::sigl::kAllStreamableGames;
                 } else if (!r.recent) {
                     size_t shelfIdx = 0;
                     for (const auto& existing : layout_) {
@@ -827,6 +839,13 @@ bool Library::loadCache(bool withLayout) {
             }
             for (const auto& it : rowObj["items"].items()) {
                 r.items.emplace_back(it["p"].str(), it["t"].str());
+            }
+            if (r.isGrid) {
+                r.items.clear();
+                for (const auto& pid : allGames_) {
+                    std::string tid = cloudTitleOf_.count(pid) ? cloudTitleOf_[pid] : "";
+                    r.items.emplace_back(pid, tid);
+                }
             }
             if (!r.items.empty() && titles.insert(r.title).second) layout_.push_back(std::move(r));
         }
@@ -843,12 +862,6 @@ bool Library::loadCache(bool withLayout) {
                 if (!r.recent && !r.isGrid) {
                     size_t pos = std::min<size_t>(1, r.items.size());
                     r.items.insert(r.items.begin() + static_cast<long>(pos), {"9NCPSQQD1Z66", "CALLOFDUTYHQ"});
-                    break;
-                }
-            }
-            for (auto& r : layout_) {
-                if (r.isGrid) {
-                    r.items.insert(r.items.begin(), {"9NCPSQQD1Z66", "CALLOFDUTYHQ"});
                     break;
                 }
             }
