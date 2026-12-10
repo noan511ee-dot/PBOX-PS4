@@ -730,10 +730,21 @@ void readLoop(Device* d) {
                     XC_LOGW("usb pad %d: %d transfer errors (0x%08x): closed", d->slot, errors, static_cast<unsigned>(rc));
                     break;
                 }
+                // A genuine I/O error (not a plain "no report within 20 ms"
+                // timeout): back off briefly so a run of real failures
+                // doesn't spin the thread hot while it counts toward the
+                // 50-error close-out above.
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
             } else {
+                // Ordinary timeout: the device simply had nothing new within
+                // the transfer's own 20 ms window, which happens routinely
+                // and is not an error. Re-issue the blocking transfer right
+                // away instead of adding a further 2 ms of dead time on top
+                // of every idle cycle -- a press landing in that window was
+                // otherwise held back until the sleep elapsed, on every
+                // single poll, not just occasionally.
                 errors = 0;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
         errors = 0;
