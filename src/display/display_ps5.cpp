@@ -343,19 +343,33 @@ public:
         unsigned cores = std::thread::hardware_concurrency();
         unsigned n = std::max(1u, std::min(kMaxWorkers, cores / 2));
         XC_LOGI("display: %u cores, %u conversion threads", cores, n);
+        started_.reserve(n);
         for (unsigned i = 0; i < n; ++i) {
             workers_.emplace_back();
-            platform::startThread(workers_.back(), [this, i, n] { loop(i, n); }, 256u << 10);
+            started_.push_back(platform::startThread(
+                workers_.back(), [this, i, n] { loop(i, n); }, 256u << 10));
+            if (!started_.back())
+                XC_LOGW("display: conversion thread %u failed to start; using caller fallback", i);
         }
     }
     void run(std::function<void(unsigned, unsigned)> job) {
+        constexpr unsigned kTiles = kTilesX * kTilesY;
+        int activeWorkers = 0;
         {
             std::lock_guard<std::mutex> lock(m_);
-            job_ = std::move(job);
-            pending_ = static_cast<int>(workers_.size());
+            job_ = job;
+            for (bool started : started_) if (started) ++activeWorkers;
+            pending_ = activeWorkers;
             ++generation_;
         }
         cv_.notify_all();
+        // A failed pthread_create has no worker to decrement pending_. Run its
+        // disjoint tile range here so rendering still completes without waiting
+        // forever for a thread that does not exist.
+        for (unsigned i = 0; i < started_.size(); ++i) {
+            if (!started_[i]) job(i == 0 ? 0 : kTiles * i / started_.size(),
+                                  kTiles * (i + 1) / started_.size());
+        }
         std::unique_lock<std::mutex> lock(m_);
         done_.wait(lock, [this] { return pending_ == 0; });
     }
@@ -379,6 +393,7 @@ private:
     }
 
     std::vector<platform::Thread> workers_;
+    std::vector<bool> started_;
     std::mutex m_;
     std::condition_variable cv_, done_;
     std::function<void(unsigned, unsigned)> job_;
