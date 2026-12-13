@@ -6,10 +6,11 @@ on:
       version:
         description: "App version, for example 2.0.0"
         required: true
-        default: "2.0.0"
+        default: "2.55.0"
   push:
     branches:
       - "v2.0.0-test"
+      - "v2.55-test"
     tags:
       - "v*"
 
@@ -39,7 +40,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF#refs/tags/v}"
           else
-            version="${{ inputs.version || '2.0.0' }}"
+            version="${{ inputs.version || '2.55.0' }}"
           fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo "Invalid version: $version" >&2
@@ -91,7 +92,11 @@ jobs:
           version="${{ steps.version.outputs.version }}"
           IFS=. read -r major minor patch <<< "$version"
           export XC_PS4_VERSION
-          XC_PS4_VERSION=$(printf '%02d.%02d' "$major" "$((minor * 10 + patch))")
+          if (( patch == 0 )); then
+            XC_PS4_VERSION=$(printf '%02d.%02d' "$major" "$minor")
+          else
+            XC_PS4_VERSION=$(printf '%02d.%02d' "$major" "$((minor * 10 + patch))")
+          fi
           out="build-ps4/pkg-release"
           bash tools/ps4/package.sh build-ps4 "$out"
           mv "$out/PBOX - PS4.pkg" "$out/PBOX-PS4-v${version}.pkg"
