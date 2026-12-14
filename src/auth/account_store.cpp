@@ -35,6 +35,33 @@ std::string AccountStore::libraryCachePath(const std::string& dataDir, const std
     return dataDir + "/library_cache_" + id + ".json";
 }
 
+std::string AccountStore::supportWelcomePath(const std::string& dataDir, const std::string& id) {
+    if (!validId(id)) return {};
+    return dataDir + "/account_welcome_" + id + ".json";
+}
+
+bool AccountStore::supportWelcomeSeen(const std::string& dataDir, const std::string& id) {
+    const std::string path = supportWelcomePath(dataDir, id);
+    if (path.empty()) return false;
+    std::string text;
+    if (!platform::readFile(path, text)) return false;
+    const auto root = json::parse(text);
+    return root && root->isObject() && (*root)["version"].asInt() == 1 &&
+           (*root)["profileId"].str() == id && (*root)["seen"].asBool();
+}
+
+bool AccountStore::markSupportWelcomeSeen(const std::string& dataDir, const std::string& id) {
+    const std::string path = supportWelcomePath(dataDir, id);
+    if (path.empty()) return false;
+    json::Value marker = json::Value::object();
+    marker.set("version", 1);
+    marker.set("profileId", id);
+    marker.set("seen", true);
+    if (!platform::writeFileAtomic(path, marker.dump())) return false;
+    platform::makePrivate(path);
+    return true;
+}
+
 std::string AccountStore::newId() {
     std::array<uint8_t, 16> bytes{};
     if (!platform::randomBytes(bytes.data(), bytes.size())) return {};

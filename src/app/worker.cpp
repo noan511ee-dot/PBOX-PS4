@@ -334,6 +334,10 @@ void signInAndLoad(auth::AuthManager& am, xcloud::GssvClient& gssv) {
         g_xuid = am.profile().xuid;
     }
     setPriceAuth(g_xblAuth, g_xuid);
+    if (g_ui && g_autoplay.title.empty() && !g_autoplay.consoles &&
+        !auth::AccountStore::supportWelcomeSeen(platform::dataDir(), s_activeAccountId)) {
+        g_ui->showAccountWelcome(s_activeAccountId);
+    }
     platform::notify(ui::trf(ui::Str::SignedInAs, am.profile().gamertag), "signed in (notification)");
     std::vector<std::string> regions;
     for (const auto& r : gssv.session().regions) regions.push_back(r.name);

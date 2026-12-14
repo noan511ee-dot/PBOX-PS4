@@ -1058,6 +1058,12 @@ void Core::dispatchUiAction(const ui::UiEvent& ev) {
         case ui::Action::RemoveAccountPin:
             queueAccountPinTask(ev.action, ev);
             break;
+        case ui::Action::AcknowledgeSupportWelcome: {
+            const bool saved = auth::AccountStore::markSupportWelcomeSeen(platform::dataDir(), ev.accountId);
+            if (g_ui) g_ui->accountWelcomeSaveFinished(ev.accountId, saved);
+            if (!saved) XC_LOGW("support welcome acknowledgement could not be saved");
+            break;
+        }
         case ui::Action::Retry: g_command = kSignIn; break;
         case ui::Action::ConsolesShown: {
             int idle = kNone;

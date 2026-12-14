@@ -117,6 +117,9 @@ void AppUi::showSplash(const std::string& status) {
     accountManagerOpen_ = false;
     startupAccountChooser_ = false;
     accountWelcomeOpen_ = false;
+    accountWelcomeSaving_ = false;
+    accountWelcomeProfileId_.clear();
+    accountWelcomeError_.clear();
     accountPinOpen_ = false;
     accountPinSubmitting_ = false;
     removeAccountConfirmOpen_ = false;
@@ -132,7 +135,10 @@ void AppUi::showAccountChooser() {
     splashSince_ = 0;
     openAccountManager();
     startupAccountChooser_ = true;
-    accountWelcomeOpen_ = true;
+    accountWelcomeOpen_ = false;
+    accountWelcomeSaving_ = false;
+    accountWelcomeProfileId_.clear();
+    accountWelcomeError_.clear();
     accountPinOpen_ = false;
     int selected = 0; // Add new is the only item on first run.
     for (size_t i = 0; i < accounts_.size(); ++i) {
@@ -142,6 +148,29 @@ void AppUi::showAccountChooser() {
         }
     }
     focusAccountManagerItem(selected);
+    dirty_ = true;
+}
+
+void AppUi::showAccountWelcome(const std::string& profileId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    accountWelcomeProfileId_ = profileId;
+    accountWelcomeError_.clear();
+    accountWelcomeSaving_ = false;
+    accountWelcomeOpen_ = true;
+    dirty_ = true;
+}
+
+void AppUi::accountWelcomeSaveFinished(const std::string& profileId, bool success) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!accountWelcomeOpen_ || profileId != accountWelcomeProfileId_) return;
+    accountWelcomeSaving_ = false;
+    if (success) {
+        accountWelcomeOpen_ = false;
+        accountWelcomeProfileId_.clear();
+        accountWelcomeError_.clear();
+    } else {
+        accountWelcomeError_ = "save-failed";
+    }
     dirty_ = true;
 }
 

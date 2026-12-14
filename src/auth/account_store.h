@@ -36,6 +36,10 @@ public:
     // The per-account PIN verifier is separate from tokens and keyed only by a validated local ID.
     static std::string pinPath(const std::string& dataDir, const std::string& id);
     static std::string libraryCachePath(const std::string& dataDir, const std::string& id);
+    // Durable first-login support-screen acknowledgement, isolated per local profile.
+    static std::string supportWelcomePath(const std::string& dataDir, const std::string& id);
+    static bool supportWelcomeSeen(const std::string& dataDir, const std::string& id);
+    static bool markSupportWelcomeSeen(const std::string& dataDir, const std::string& id);
     static std::string newId();
     static bool validId(const std::string& id);
 

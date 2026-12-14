@@ -428,6 +428,24 @@ static void testAccountStoreIdentifiers() {
     CHECK(AccountStore::libraryCachePath("/data", "0123456789abcdef0123456789abcdef") ==
           "/data/library_cache_0123456789abcdef0123456789abcdef.json");
     CHECK(AccountStore::libraryCachePath("/data", "../escape").empty());
+
+    CHECK(AccountStore::supportWelcomePath("/data", "legacy") == "/data/account_welcome_legacy.json");
+    CHECK(AccountStore::supportWelcomePath("/data", "../escape").empty());
+    const uint64_t seed = xc::platform::nowMs();
+    char idA[33], idB[33];
+    std::snprintf(idA, sizeof(idA), "%032llx", static_cast<unsigned long long>(seed * 2 + 1));
+    std::snprintf(idB, sizeof(idB), "%032llx", static_cast<unsigned long long>(seed * 2 + 2));
+    const std::string markerA = AccountStore::supportWelcomePath("/tmp", idA);
+    const std::string markerB = AccountStore::supportWelcomePath("/tmp", idB);
+    std::remove(markerA.c_str());
+    std::remove(markerB.c_str());
+    CHECK(!AccountStore::supportWelcomeSeen("/tmp", idA));
+    CHECK(!AccountStore::supportWelcomeSeen("/tmp", idB));
+    CHECK(AccountStore::markSupportWelcomeSeen("/tmp", idA));
+    CHECK(AccountStore::supportWelcomeSeen("/tmp", idA));
+    CHECK(!AccountStore::supportWelcomeSeen("/tmp", idB));
+    std::remove(markerA.c_str());
+    std::remove(markerB.c_str());
 }
 
 static void testPrices() {

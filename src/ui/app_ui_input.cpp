@@ -1792,8 +1792,12 @@ UiEvent AppUi::handle(const NavInput& in) {
     std::lock_guard<std::mutex> lock(mutex_);
     UiEvent ev;
     if (accountWelcomeOpen_) {
-        if (in.accept || in.back || in.options || in.padPressed) {
-            accountWelcomeOpen_ = false;
+        const bool physicalCross = circleConfirms_ ? in.back : in.accept;
+        if (physicalCross && !accountWelcomeSaving_) {
+            accountWelcomeSaving_ = true;
+            accountWelcomeError_.clear();
+            ev.action = Action::AcknowledgeSupportWelcome;
+            ev.accountId = accountWelcomeProfileId_;
             dirty_ = true;
         }
         return ev;

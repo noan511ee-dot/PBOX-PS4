@@ -438,25 +438,67 @@ void AppUi::drawAccountWelcome(Canvas& c, uint64_t nowMs) {
     const float t = static_cast<float>(nowMs) * 0.001f;
     c.clear(rgba(3, 5, 10));
     c.gradientV({0, 0, kW, kH}, rgba(10, 17, 31), rgba(2, 4, 9));
-    for (int i = 0; i < 6; ++i) {
-        const float drift = std::sin(t * 0.23f + i * 0.9f) * 25.0f;
-        c.line(150.0f + drift, 790.0f + i * 34.0f, 980.0f + drift, 95.0f + i * 34.0f,
+    for (int i = 0; i < 7; ++i) {
+        const float drift = std::sin(t * 0.2f + i * 0.8f) * 26.0f;
+        c.line(120.0f + drift, 880.0f + i * 28.0f, 1100.0f + drift, 70.0f + i * 28.0f,
                2.0f, rgba(139, 170, 215, static_cast<uint8_t>(12 + (i % 3) * 4)));
     }
-    for (int i = 0; i < 72; ++i) {
-        const float phase = std::fmod(t * (9.0f + (i % 5) * 2.2f) + i * 73.17f, 1320.0f);
-        const float x = std::fmod(i * 211.0f + std::sin(t * 0.25f + i) * 44.0f, static_cast<float>(kW));
+    for (int i = 0; i < 64; ++i) {
+        const float phase = std::fmod(t * (8.0f + (i % 5) * 1.9f) + i * 73.17f, 1320.0f);
+        const float x = std::fmod(i * 239.0f + std::sin(t * 0.24f + i) * 42.0f, static_cast<float>(kW));
         const float y = static_cast<float>(kH) - phase;
-        const float r = i % 11 == 0 ? 2.4f : 1.25f;
-        const uint8_t a = static_cast<uint8_t>(24 + (i % 4) * 10);
+        const float r = i % 10 == 0 ? 2.2f : 1.2f;
+        const uint8_t a = static_cast<uint8_t>(24 + (i % 4) * 9);
         c.fillCircle(x, y, r, rgba(243, 190 + (i % 2) * 25, 104, a));
     }
-    const float pulse = 1.0f + 0.018f * std::sin(t * 1.8f);
-    drawBrandMark(c, 960.0f, 370.0f, 66.0f * pulse, kWhite);
-    drawCentered(c, fonts_.bold, "PBOX", 475, 54, kWhite);
-    drawCentered(c, fonts_.regular, "Press any button to continue", 660, 25, rgba(225, 231, 241, 225));
     fonts_.regular.draw(c, clockText(), kW - 180, 38, 24, rgba(245, 247, 251, 225));
-    drawHints(c, {{kIconCross, tr(Str::Select)}});
+
+    const float pulse = 1.0f + 0.01f * std::sin(t * 1.5f);
+    c.fillRect({735, 100, 450, 42}, rgba(28, 93, 66, 190), 21);
+    drawBrandMark(c, 770.0f, 121.0f, 13.0f * pulse, rgba(114, 232, 164));
+    fonts_.semibold.draw(c, "SUPPORT  PBOX", 800, 110, 21, rgba(182, 246, 204));
+    drawCentered(c, fonts_.bold, "Thanks for using PBOX!", 178, 48, kWhite);
+    drawCentered(c, fonts_.regular, "Join our community for updates, support, and news.", 240, 24,
+                 rgba(205, 215, 230, 230));
+
+    const Rect panel{270, 300, 1380, 510};
+    c.fillRect(panel, rgba(13, 20, 32, 238), 26);
+    c.strokeRect(panel, rgba(112, 145, 183, 92), 2);
+    c.fillRect({332, 344, 264, 36}, rgba(27, 74, 57, 210), 18);
+    fonts_.semibold.draw(c, "SUPPORT THE PROJECT", 350, 353, 17, rgba(146, 238, 177));
+
+    fonts_.bold.draw(c, "Join the PBOX community", 350, 414, 34, kWhite);
+    fonts_.regular.draw(c, "We're glad you're here. Join us on Telegram for updates,", 350, 471, 24,
+                        rgba(220, 228, 240, 238));
+    fonts_.regular.draw(c, "support, and conversations with other players.", 350, 508, 24,
+                        rgba(220, 228, 240, 238));
+    fonts_.semibold.draw(c, "يسعدنا انضمامك إلى مجتمع PBOX!", 350, 568, 25, rgba(245, 247, 251, 245));
+    fonts_.regular.draw(c, "تابع آخر الأخبار واطلب الدعم عبر قناتنا على تيليجرام،", 350, 608, 23,
+                        rgba(208, 220, 237, 238));
+    fonts_.regular.draw(c, "وتواصل مع بقية اللاعبين.", 350, 644, 23, rgba(208, 220, 237, 238));
+    fonts_.semibold.draw(c, kSupportUrl, 350, 711, 21, rgba(112, 224, 159));
+
+    const Rect qr = drawQr(c, kSupportUrl, 1582, 370, 320, qrcodegen_Ecc_MEDIUM);
+    if (qr.w > 0 && qr.h > 0) {
+        const std::string scan = "Scan to open Telegram";
+        fonts_.semibold.draw(c, scan, qr.x + (qr.w - fonts_.semibold.measure(scan, 18)) / 2,
+                             qr.y + qr.h + 8, 18, rgba(235, 241, 250));
+        const std::string scanAr = "امسح الرمز لفتح تيليجرام";
+        fonts_.regular.draw(c, scanAr, qr.x + (qr.w - fonts_.regular.measure(scanAr, 17)) / 2,
+                            qr.y + qr.h + 34, 17, rgba(192, 205, 222));
+    }
+
+    if (accountWelcomeError_ == "save-failed") {
+        drawCentered(c, fonts_.regular, "Could not save. Press Cross to retry.  |  تعذر الحفظ؛ اضغط × للمحاولة مجددًا.",
+                     825, 17, rgba(255, 154, 154));
+    } else if (accountWelcomeSaving_) {
+        drawCentered(c, fonts_.regular, "Saving your confirmation…", 825, 17, rgba(190, 205, 224));
+    }
+    const Rect continueButton{710, 865, 500, 82};
+    c.fillRect(continueButton, rgba(39, 171, 106), 20);
+    c.strokeRect(continueButton, rgba(145, 255, 193, 180), 2);
+    drawFaceButton(c, fonts_.semibold, kIconCross, 770.0f, 906.0f, 19.0f);
+    fonts_.bold.draw(c, "CONTINUE", 822, 890, 27, kWhite);
     animating_ = true;
 }
 
@@ -2399,10 +2441,11 @@ void AppUi::render(Canvas& c, uint64_t nowMs) {
         case Screen::Updating: drawUpdating(c, nowMs); break;
         case Screen::Streaming: break;
     }
-    if ((screen_ == Screen::Home || (screen_ == Screen::Splash && startupAccountChooser_)) && accountManagerOpen_ &&
-        !updatePrompt_ && !quitPrompt_) {
-        if (accountWelcomeOpen_) drawAccountWelcome(c, nowMs);
-        else if (accountPinOpen_) drawAccountPin(c, nowMs);
+    if (accountWelcomeOpen_) {
+        drawAccountWelcome(c, nowMs);
+    } else if ((screen_ == Screen::Home || (screen_ == Screen::Splash && startupAccountChooser_)) && accountManagerOpen_ &&
+               !updatePrompt_ && !quitPrompt_) {
+        if (accountPinOpen_) drawAccountPin(c, nowMs);
         else if (removeAccountConfirmOpen_) drawRemoveAccountConfirmModal(c);
         else {
             drawAccountManagerModal(c);

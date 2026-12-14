@@ -276,7 +276,8 @@ enum class Action {
     AddAccount,     // start a separate Microsoft device-code sign-in
     RemoveAccount,  // remove the active account's local token store
     ManagePin,      // set/change/remove the local app PIN
-    VerifyAccountPin, SetAccountPin, RemoveAccountPin
+    VerifyAccountPin, SetAccountPin, RemoveAccountPin,
+    AcknowledgeSupportWelcome // save the first-login support screen for accountId
 };
 
 // How "Your games" is sorted (R3).
@@ -321,6 +322,8 @@ public:
     // --- Model -------------------------------------------------------------
     void showSplash(const std::string& status);
     void showAccountChooser();
+    void showAccountWelcome(const std::string& profileId);
+    void accountWelcomeSaveFinished(const std::string& profileId, bool success);
     void showSignIn(const std::string& code, const std::string& url);
     // The signed-in account, top right; `gamerscore` (digits) under the name.
     void setProfile(const std::string& gamertag, const std::string& gamerpicUrl, const std::string& gamerscore = {});
@@ -875,6 +878,8 @@ private:
     bool accountManagerOpen_ = false;
     bool startupAccountChooser_ = false;
     bool accountWelcomeOpen_ = false;
+    bool accountWelcomeSaving_ = false;
+    std::string accountWelcomeProfileId_, accountWelcomeError_;
     bool accountPinOpen_ = false;
     bool accountPinSubmitting_ = false;
     enum class AccountPinStage { Unlock, VerifyManage, NewPin, ConfirmPin, ManageOptions };
