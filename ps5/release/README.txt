@@ -22,6 +22,14 @@ Requirements on the PS5
 - A way to copy files to the PS5 (e.g. an FTP server).
 - Internet access; a wired connection or 5 GHz Wi-Fi works best.
 
+Firmware compatibility
+----------------------
+PBOX does not include or configure a homebrew loader. Whether this app can be
+installed and launched on a particular PS5 system-software version depends on
+the compatible homebrew environment and loader already available on that
+console. This package has not been verified across PS5 firmware 7.00–14.42;
+do not treat its successful build or package metadata as proof of support.
+
 
 Installation
 ------------

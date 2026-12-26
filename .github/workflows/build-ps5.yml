@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "App version, for example 2.55.0"
-        required: true
-        default: "2.55.0"
+        description: "Optional app version override; defaults to the CMake project version"
+        required: false
+        default: ""
   push:
     branches:
       - v2.0.0-test
       - v2.55-test
+      - v3.00-test
     paths:
       - .github/workflows/build-ps5.yml
       - CMakeLists.txt

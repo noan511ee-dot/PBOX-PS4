@@ -1,38 +1,31 @@
-# PBOX for PlayStation 5 — v1.6.9 test preparation
+# PBOX for PlayStation 5 — v3.00.0 test status
 
-هذا الملف يعرّف مسار PS5 المنفصل داخل المشروع. لا يمثل PKG جاهزًا للتثبيت.
+This document records the test-build scope; it is not a claim that the app runs on every PS5 firmware.
 
-## الحالة الحالية
+## v3.00.0 package/build scope
 
-يوجد في المشروع كود PS5 وملفات `tools/ps5` و`ps5/release`، وحُدّثت بيانات النسخة إلى 1.6.9 (`01.609.000`). أيقونة PS5 موحّدة مع أيقونة PBOX في PS4. يملك PS5 Workflow مستقلًا ومثبت الإصدارات ينشئ ZIP كـArtifact؛ لا تُحفظ الحزم الناتجة داخل source tree، واختبار البناء لا يعني اختبارًا على جهاز PS5 فعلي. تعذّر التشغيل الذي أبلغ عنه المستخدم لا يمكن تشخيصه من سجل البناء وحده؛ يلزم رمز الخطأ أو سجل الجهاز.
+- The PS5 build remains a directory-style app packaged under `PPSA99810`; it is built from the same source commit as the PS4 package.
+- PS5 branding and `icon0.png` are kept aligned with the PS4 PBOX icon.
+- The package remains clean: no trophy helper ELF or other extra payload ELF is included.
+- The PS5 Actions workflow builds `xcloud_app`, links `eboot.bin`, packages the app folder, and checks ZIP structure and content. These are build/package checks, not physical-console compatibility tests.
 
-## نتيجة مقارنة أرشيف المشروع القديم
+## Firmware compatibility
 
-- قورنت ملفات PS5 المصدرية وملفات إعداد CMake والبناء والتغليف مع `Xbox-ps4--main.zip`: كود PS5 موجود أصلًا في شجرة 1.6.8، وملفات الواجهة والمنصة والإدخال والصوت والفك والترابط متطابقة؛ لا توجد تغييرات مصدرية PS5 تستدعي نسخًا من الأرشيف.
-- نسخة CMake في الأرشيف أقدم/مختلفة (`1.7.8`) ولا تسجل بعض وحدات التطبيق الموجودة في الشجرة الحالية؛ لا تستبدل `CMakeLists.txt` بها.
-- استُعيد `contentId` الأصلي `UP9000-PPSA99810_00-XCLOUDPS5CLI0000` إلى `param.json` بعد أن ظهر أنه سقط من تعديل النسخة، مع إبقاء `contentVersion` على `01.608.000`.
-- الأرشيف القديم احتوى ملفات ELF غير موجودة في النسخة الحالية. لم تُنسخ تلك الملفات؛ حُذف اختبار الحمولة، وأُزيل تحميلها وتشغيلها من تطبيق PS5 والتغليف، واستُبدل backend التروفيات بـ backend غير نظامي. كما عُطّلت واجهات المزامنة/الحذف للتروفيات في بناء PS5 حتى لا تنفّذ عمليات ملفات أو مزامنة تروفيات.
-- الأرشيف لا يتضمن checkout كاملًا لـ `PS5_Vulkan` ولا PS5 Payload SDK أو RADV وملفات runtime المطلوبة؛ لذلك لا يتيح وحده إتمام بناء PS5.
-- الأرشيف الجديد `PSBoxCloudGaming.PS5.-v1.8.0.zip` حزمة تطبيق مبنية تحت `PPSA99810` (تتضمن `eboot.bin`) وبياناتها `01.800.000`؛ لا يحتوي أي C++ أو CMake أو SDK/RADV. لذلك لا يمكن تحويله إلى تطبيق 1.6.8 متوافق مع مصدر PS4 بمجرد تغيير رقم الإصدار. لم يُشغّل أو يُعدّل.
+- `requiredSystemSoftwareVersion` and `sdkVersion` in `ps5/sce_sys/param.json` are zero. That metadata does not prove support for any particular firmware range.
+- The package does not include a homebrew loader or establish a firmware exploit. Whether it can be installed and launched depends on the loader/homebrew environment available on the console, in addition to app/runtime compatibility.
+- Firmware 7.00 through 14.42 is **not yet verified as a range**. Do not advertise it as supported based only on a successful build, the package metadata, or a single console result.
+- A verified matrix must record the exact PS5 system-software version and loader/runtime version, then separately pass installation, launch, and sustained streaming tests. Untested versions remain unknown.
 
-## التصميم المخطط
+## Test limitations and evidence
 
-- واجهة PBOX نفسها مع شعار PBOX الأصلي.
-- عنوان مستقل على الشاشة: `PBOX Cloud Gaming`.
-- خيار جودة واضح 720p / 1080p / 1440p؛ الخادم قد يمنح 1080p إذا لم يمنح 1440p.
-- اختيار إخراج 60Hz أو 120Hz/VRR عندما يسمح التلفزيون والـPS5، مع بقاء FPS الأصلي للخادم مستقلًا عن معدل إخراج الشاشة.
-- إخراج 4K للشاشة عند توفره، مع بقاء دقة البث مرتبطة بما يمنحه xCloud فعليًا.
-- FSR أو Anime4K على GPU، مع مراقبة FPS وRTT وBitrate.
-- مسار إدخال DualSense منفصل عن مسار PS4.
+The current build sandbox has no connected PS5 target (`PS5_HOST`) or local PS5 SDK checkout, so it cannot perform a physical-console launch or capture screenshots/logs. GitHub Actions can produce the PS4 and PS5 artifacts from one commit, but that does not replace on-console tests. Keep the sanitized console log and exact error code for any failed launch; never attach account tokens or credentials.
 
-## البناء
-
-يظل البناء المحلي المرجعي:
+## PS5 build entry points
 
 ```sh
-ninja -C build-ps5 xcloud_app
-bash tools/ps5/link.sh build-ps5
-bash tools/ps5/package.sh build-ps5
+cmake --build build-ps5 --target xcloud_app
+XC_VERSION=v3.00.0 bash tools/ps5/link.sh build-ps5
+bash tools/ps5/package.sh build-ps5 build-ps5/pkg
 ```
 
-لا يتم إنشاء إصدار PS5 من Workflow الخاص بـ PS4. يستخدم PS5 Workflow مستقلًا باسم `.github/workflows/build-ps5.yml`، ويُسلم ملف ZIP من Artifact الخاص بتشغيل البناء.
+The official test artifacts are supplied by the corresponding GitHub Actions runs; no release is published by this status note.
