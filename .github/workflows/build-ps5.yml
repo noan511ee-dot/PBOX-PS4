@@ -149,7 +149,9 @@ jobs:
         run: |
           set -euo pipefail
           export PS5_PAYLOAD_SDK="$PS5_VULKAN/.deps/native/ps5-payload-sdk"
-          eval "$(bash "$PS5_VULKAN/tools/setup-native-dependencies.sh")"
+          (cd "$PS5_VULKAN" && patch -p1 < "$GITHUB_WORKSPACE/tools/ps5/patches/zlib-official-release.patch")
+          bootstrap_env=$(bash "$PS5_VULKAN/tools/setup-native-dependencies.sh") || { echo 'PS5 native dependency bootstrap failed' >&2; exit 1; }
+          eval "$bootstrap_env"
           test "$SDK_ROOT" = "$PS5_PAYLOAD_SDK"
           test "$(cat "$PS5_PAYLOAD_SDK/.ps5-sdk-revision")" = "$PS5_PAYLOAD_SDK_REVISION"
           (cd "$PS5_VULKAN" && patch -p1 < "$GITHUB_WORKSPACE/tools/ps5/patches/native-tool-weak-imports.patch")
