@@ -6524,6 +6524,22 @@ static void testGtaViEditionSeparation() {
     CHECK(appUi.isEffectivePlayable(standard));
     CHECK(!appUi.isEffectivePlayable(ultimate));
 
+    ui::GameTile lowercaseStandard = standard;
+    lowercaseStandard.productId = "9p3h4968grsm";
+    appUi.setOwned({lowercaseStandard}, {}, true);
+    CHECK(appUi.isAcquired(standard));
+    CHECK(!appUi.isAcquired(ultimate));
+
+    ui::GameTile exactIdTile;
+    exactIdTile.productId = "AB12_CD-3";
+    ui::GameTile ownedExactId = exactIdTile;
+    ownedExactId.productId = "ab12_cd-3";
+    appUi.setOwned({ownedExactId}, {}, true);
+    CHECK(appUi.isAcquired(exactIdTile));
+    ui::GameTile differentId = exactIdTile;
+    differentId.productId = "AB12_CD-4";
+    CHECK(!appUi.isAcquired(differentId));
+
     // A verified purchase should not be hidden behind a local Game Pass-only
     // catalog snapshot; Xbox still makes the final cloud/device authorization.
     ui::GameTile ownedButNotListedAsPlayable = standard;

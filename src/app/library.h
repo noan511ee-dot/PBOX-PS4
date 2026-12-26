@@ -39,11 +39,22 @@ namespace xc::app {
 
 void dedupeByTitle(std::vector<ui::GameTile>& tiles);
 bool isStoreBigId(const std::string& s);
+inline bool equalProductId(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const auto upper = [](unsigned char c) {
+            return c >= 'a' && c <= 'z' ? static_cast<unsigned char>(c - 'a' + 'A') : c;
+        };
+        if (upper(static_cast<unsigned char>(a[i])) != upper(static_cast<unsigned char>(b[i]))) return false;
+    }
+    return true;
+}
 inline bool isGtaViStandardProductId(std::string_view productId) {
-    return productId == "9P3H4968GRSM" || productId == "9NL3WWNZLZZN" || productId == "9PN019G7NZXT";
+    return equalProductId(productId, "9P3H4968GRSM") || equalProductId(productId, "9NL3WWNZLZZN") ||
+           equalProductId(productId, "9PN019G7NZXT");
 }
 inline bool isGtaViUltimateProductId(std::string_view productId) {
-    return productId == "9NNZSNHLR63L" || productId == "9PN8DW2WTFF8";
+    return equalProductId(productId, "9NNZSNHLR63L") || equalProductId(productId, "9PN8DW2WTFF8");
 }
 inline bool isGtaViEditionProductId(std::string_view productId) {
     return isGtaViStandardProductId(productId) || isGtaViUltimateProductId(productId);

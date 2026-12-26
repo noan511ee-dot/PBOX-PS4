@@ -809,7 +809,7 @@ bool AppUi::isAcquired(const GameTile& t) const {
     if (!t.productId.empty()) {
         const auto gtaEdition = app::canonicalGtaViProductId(t.productId);
         for (const auto& o : allOwned_)
-            if (o.productId == t.productId ||
+            if (app::equalProductId(o.productId, t.productId) ||
                 (!gtaEdition.empty() && app::canonicalGtaViProductId(o.productId) == gtaEdition))
                 return true;
     }
