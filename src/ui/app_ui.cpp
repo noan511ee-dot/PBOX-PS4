@@ -495,7 +495,8 @@ void AppUi::rebuild(bool keepPosition) {
     std::set<std::string> passProducts, passTitles, passXboxTitles;
     for (const auto& source : gamePassPool_) {
         if (!source.playable || source.freeInStore || source.productId.empty() || hidden_.count(source.productId)) continue;
-        if (ownedProducts.count(source.productId) || (!source.titleId.empty() && ownedTitles.count(source.titleId)) ||
+        if (app::containsProductId(ownedProducts, source.productId) ||
+            (!source.titleId.empty() && ownedTitles.count(source.titleId)) ||
             (!source.xboxTitleId.empty() && ownedXboxTitles.count(source.xboxTitleId))) continue;
         if (!passProducts.insert(source.productId).second) continue;
         if ((!source.titleId.empty() && !passTitles.insert(source.titleId).second) ||

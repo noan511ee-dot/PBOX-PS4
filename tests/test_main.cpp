@@ -6622,6 +6622,37 @@ static void testXboxTitleOwnershipAcrossOffers() {
     ::unlink(cachePath.c_str());
 }
 
+static void testPurchasedProductIdCaseMismatch() {
+    const std::string cachePath = "/tmp/pbox-owned-product-case.json";
+    ::unlink(cachePath.c_str());
+    CHECK(platform::writeFileAtomic(cachePath,
+        R"({"version":3,"market":"US","language":"en-US","products":{"owned_pid":{"xt":"CLOUD_ENTITLED","title":"Owned game"},"OWNED_PID":{"xt":"CLOUD_CATALOG","title":"Owned game catalog"}}})"));
+    app::Library library;
+    library.setCachePath(cachePath);
+    CHECK(library.loadCache(true));
+
+    xcloud::Title entitlement;
+    entitlement.productId = "owned_pid";
+    entitlement.titleId = "CLOUD_ENTITLED";
+    entitlement.hasEntitlement = true;
+    std::vector<xcloud::Title> titles{entitlement};
+    library.loadOwned(xcloud::GssvClient{}, [] {}, nullptr, &titles);
+
+    const auto catalogTile = library.tile("OWNED_PID", "CLOUD_CATALOG");
+    CHECK(catalogTile.playable);
+    const auto ownedTiles = library.owned();
+    CHECK(std::any_of(ownedTiles.begin(), ownedTiles.end(), [](const ui::GameTile& tile) {
+        return tile.productId == "owned_pid" && tile.playable;
+    }));
+    ui::Fonts fonts{};
+    ui::ImageCache images([] {});
+    ui::AppUi appUi(fonts, images);
+    appUi.setOwned(ownedTiles, library.purchasable(), true);
+    CHECK(appUi.isAcquired(catalogTile));
+    CHECK(appUi.isEffectivePlayable(catalogTile));
+    ::unlink(cachePath.c_str());
+}
+
 static void testXcloudDiagnosticRedaction() {
     auto raw = json::parse(R"({"code":"DeviceTypeNotAllowed","message":"not allowed","gsToken":"secret","sessionPath":"/private/session","clientSessionId":"id","ipAddress":"127.0.0.1","sdp":"v=0"})");
     CHECK(raw.has_value());
@@ -10804,6 +10835,7 @@ int main() {
     testGtaViKnownGameVisibleWhenOwned();
     testGtaViTitleOnlyEntitlement();
     testXboxTitleOwnershipAcrossOffers();
+    testPurchasedProductIdCaseMismatch();
     testCodSearchRomanAndSettingsReset();
     testFreeAccountPlayability();
     testDetailsHydrationAndPlaytimeBadge();

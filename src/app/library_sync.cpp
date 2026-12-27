@@ -142,7 +142,7 @@ size_t Library::syncDelta(xcloud::GssvClient& gssv, const Changed& changed, std:
                                                         [&](const std::string& id) {
                                                             if (!gamePass_.count(id)) return true;
                                                             if (myPlan > 0 && myPlan < xcloud::kPlanUltimate &&
-                                                                !ownedProducts_.count(id) && !freeInStore_.count(id)) {
+                                                                !containsProductId(ownedProducts_, id) && !freeInStore_.count(id)) {
                                                                 auto it = products_.find(id);
                                                                 if (it != products_.end() &&
                                                                     !xcloud::planIncludes(myPlan, it->second.plan, false))
@@ -432,7 +432,7 @@ bool Library::load(xcloud::GssvClient& gssv, const std::string& language, const 
             list.productIds.erase(std::remove_if(list.productIds.begin(), list.productIds.end(),
                                                  [&](const std::string& id) {
                                                      if (!gamePass_.count(id)) return true;
-                                                     if (myPlan > 0 && myPlan < xcloud::kPlanUltimate && !ownedProducts_.count(id) &&
+                                                     if (myPlan > 0 && myPlan < xcloud::kPlanUltimate && !containsProductId(ownedProducts_, id) &&
                                                          !freeInStore_.count(id)) {
                                                          auto it = products_.find(id);
                                                          if (it != products_.end() &&
@@ -550,10 +550,10 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
     };
 
     for (const auto& t : titles) {
-        bool isAcquired = (!t.productId.empty() && acquiredProducts_.count(t.productId)) ||
+        bool isAcquired = containsProductId(acquiredProducts_, t.productId) ||
                           (!isGtaViEditionProductId(t.productId) && !t.titleId.empty() && acquiredTitles_.count(t.titleId));
         for (const auto& alt : t.alternateProductIds) {
-            if (!alt.empty() && acquiredProducts_.count(alt)) { isAcquired = true; break; }
+            if (containsProductId(acquiredProducts_, alt)) { isAcquired = true; break; }
         }
         bool entitled = t.hasEntitlement || isAcquired;
         member |= entitled && t.viaSubscription;
@@ -627,11 +627,13 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
     for (const auto& g : kKnownCloudGames) {
         registerCloudTitle(g.productId, g.cloudTitleId, g.xboxTitleId ? g.xboxTitleId : "", g.isFree, false);
         const bool gtaEdition = isGtaViEditionProductId(g.productId);
-        const bool exactEditionOwned = ownedProducts.count(g.productId) || acquiredProducts_.count(g.productId);
+        const bool exactEditionOwned = containsProductId(ownedProducts, g.productId) ||
+                                       containsProductId(acquiredProducts_, g.productId);
         const bool titleOnlyBaseOwned = gtaEdition && isGtaViStandardProductId(g.productId) &&
-            ownedTitles.count(g.cloudTitleId) && !ownedProducts.count("9P3H4968GRSM") &&
-            !ownedProducts.count("9NNZSNHLR63L") && !acquiredProducts_.count("9P3H4968GRSM") &&
-            !acquiredProducts_.count("9NNZSNHLR63L");
+            ownedTitles.count(g.cloudTitleId) && !containsProductId(ownedProducts, "9P3H4968GRSM") &&
+            !containsProductId(ownedProducts, "9NNZSNHLR63L") &&
+            !containsProductId(acquiredProducts_, "9P3H4968GRSM") &&
+            !containsProductId(acquiredProducts_, "9NNZSNHLR63L");
         if (gtaEdition ? (exactEditionOwned || titleOnlyBaseOwned) : ownedTitles.count(g.cloudTitleId) > 0) {
             ownedProducts.insert(g.productId);
             if (g.isFree || g.includeOwnedProduct || std::string_view(g.productId) == "9NCPSQQD1Z66") {
@@ -666,8 +668,8 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
             for (const auto& [p, t] : cloudTitleOf_) {
                 if (t == tid) {
                     if (tid == "GRANDTHEFTAUTOVI" && isGtaViEditionProductId(p) &&
-                        (!isGtaViStandardProductId(p) || ownedProducts.count("9NNZSNHLR63L") ||
-                         acquiredProducts_.count("9NNZSNHLR63L")))
+                        (!isGtaViStandardProductId(p) || containsProductId(ownedProducts, "9NNZSNHLR63L") ||
+                         containsProductId(acquiredProducts_, "9NNZSNHLR63L")))
                         continue;
                     ownedProducts.insert(p);
                     toBuy.erase(p);
@@ -676,11 +678,12 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         }
     }
     auto productOwned = [&](const std::string& pid, const std::string& tid) {
-        if (acquiredProducts_.count(pid) || ownedProducts.count(pid)) return true;
+        if (containsProductId(acquiredProducts_, pid) || containsProductId(ownedProducts, pid)) return true;
         if (isGtaViEditionProductId(pid)) {
             return isGtaViStandardProductId(pid) && tid == "GRANDTHEFTAUTOVI" &&
                    (acquiredTitles_.count(tid) || ownedTitles.count(tid)) &&
-                   !ownedProducts.count("9NNZSNHLR63L") && !acquiredProducts_.count("9NNZSNHLR63L");
+                   !containsProductId(ownedProducts, "9NNZSNHLR63L") &&
+                   !containsProductId(acquiredProducts_, "9NNZSNHLR63L");
         }
         return !tid.empty() && (acquiredTitles_.count(tid) || ownedTitles.count(tid));
     };
@@ -732,12 +735,13 @@ void Library::loadOwned(xcloud::GssvClient gssv, const Changed& changed, const s
         return !xbox.empty() && ownedXboxTitles_.count(normalizeXboxTitleId(xbox)) > 0;
     };
     auto productOwnedFinal = [&](const std::string& pid, const std::string& tid) {
-        if (acquiredProducts_.count(pid) || ownedProducts_.count(pid)) return true;
+        if (containsProductId(acquiredProducts_, pid) || containsProductId(ownedProducts_, pid)) return true;
         if (ownedByXboxId(pid)) return true;
         if (isGtaViEditionProductId(pid)) {
             return isGtaViStandardProductId(pid) && tid == "GRANDTHEFTAUTOVI" &&
                    (acquiredTitles_.count(tid) || ownedTitles_.count(tid)) &&
-                   !ownedProducts_.count("9NNZSNHLR63L") && !acquiredProducts_.count("9NNZSNHLR63L");
+                   !containsProductId(ownedProducts_, "9NNZSNHLR63L") &&
+                   !containsProductId(acquiredProducts_, "9NNZSNHLR63L");
         }
         return !tid.empty() && (acquiredTitles_.count(tid) || ownedTitles_.count(tid));
     };

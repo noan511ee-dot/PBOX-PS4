@@ -370,7 +370,7 @@ ui::GameTile Library::tile(const std::string& productId, const std::string& titl
     auto xboxIt = xboxTitleOf_.find(productId);
     std::string xboxTitleId = xboxIt != xboxTitleOf_.end() ? xboxIt->second : p.xboxTitleId;
     if (ownershipKnown_) {
-        t.playable = ownedTitles_.count(t.titleId) || ownedProducts_.count(t.productId);
+        t.playable = ownedTitles_.count(t.titleId) || containsProductId(ownedProducts_, t.productId);
         if (!t.playable && !isGtaViEditionProductId(productId) && t.titleId != "GRANDTHEFTAUTOVI" &&
             !xboxTitleId.empty()) {
             t.playable = ownedXboxTitles_.count(normalizeXboxTitleId(xboxTitleId)) > 0;
@@ -478,7 +478,7 @@ bool Library::isPcOnly(const std::string& productId) const {
 }
 
 bool Library::hasStreamingSupport(const ui::GameTile& t) const {
-    if ((!t.productId.empty() && acquiredProducts_.count(t.productId)) ||
+    if (containsProductId(acquiredProducts_, t.productId) ||
         (!t.titleId.empty() && acquiredTitles_.count(t.titleId))) {
         return true;
     }
@@ -510,8 +510,9 @@ std::vector<ui::GameTile> Library::tiles(const std::vector<Item>& items) const {
         if (!officialStreamOwn && (isPcOnly(t.productId) || xcloud::isPcTitle(t.name))) continue;
         if (!hasStreamingSupport(t)) continue;
         bool isAcq = isGtaViEditionProductId(t.productId)
-                         ? (acquiredProducts_.count(t.productId) > 0 || ownedProducts_.count(t.productId) > 0)
-                         : ((!t.productId.empty() && acquiredProducts_.count(t.productId)) ||
+                         ? (containsProductId(acquiredProducts_, t.productId) ||
+                            containsProductId(ownedProducts_, t.productId))
+                         : (containsProductId(acquiredProducts_, t.productId) ||
                             (!t.titleId.empty() && acquiredTitles_.count(t.titleId)));
         if (isAcq) {
             if (t.titleId.empty() || t.titleId == "None") {
@@ -908,7 +909,7 @@ bool Library::loadCache(bool withLayout) {
             for (const auto& [p, t] : cloudTitleOf_) {
                 if (t == tid) {
                     if (tid == "GRANDTHEFTAUTOVI" && isGtaViEditionProductId(p) &&
-                        (!isGtaViStandardProductId(p) || acquiredProducts_.count("9NNZSNHLR63L") > 0))
+                        (!isGtaViStandardProductId(p) || containsProductId(acquiredProducts_, "9NNZSNHLR63L")))
                         continue;
                     acquiredProducts_.insert(p);
                     ownedProducts_.insert(p);
@@ -919,8 +920,8 @@ bool Library::loadCache(bool withLayout) {
     }
     purchasable_.erase(std::remove_if(purchasable_.begin(), purchasable_.end(),
         [&](const Item& it) {
-            return acquiredProducts_.count(it.first) > 0 ||
-                   ownedProducts_.count(it.first) > 0 ||
+            return containsProductId(acquiredProducts_, it.first) ||
+                   containsProductId(ownedProducts_, it.first) ||
                    (!it.second.empty() && (acquiredTitles_.count(it.second) > 0 || ownedTitles_.count(it.second) > 0));
         }), purchasable_.end());
     purchasableSet_.clear();
@@ -1059,7 +1060,7 @@ void Library::markAsOwned(const std::string& productId, const std::string& title
         [&](const Item& item) {
             return (!productId.empty() && item.first == productId) ||
                    (!tid.empty() && item.second == tid) ||
-                   acquiredProducts_.count(item.first) > 0 ||
+                   containsProductId(acquiredProducts_, item.first) ||
                    (!item.second.empty() && acquiredTitles_.count(item.second) > 0);
         }),
         purchasable_.end());

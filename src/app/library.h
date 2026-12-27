@@ -49,6 +49,11 @@ inline bool equalProductId(std::string_view a, std::string_view b) {
     }
     return true;
 }
+inline bool containsProductId(const std::set<std::string>& ids, std::string_view productId) {
+    return !productId.empty() && std::any_of(ids.begin(), ids.end(), [&](const auto& id) {
+        return equalProductId(id, productId);
+    });
+}
 inline bool isGtaViStandardProductId(std::string_view productId) {
     return equalProductId(productId, "9P3H4968GRSM") || equalProductId(productId, "9NL3WWNZLZZN") ||
            equalProductId(productId, "9PN019G7NZXT");
